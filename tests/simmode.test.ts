@@ -218,6 +218,32 @@ describe('5차 리뷰에서 고친 것', () => {
     expect(o.fatal).toBeNull();
   });
 
+  it('트럭에 막혀 선회가 멈춰도 붐을 올려 빠져나올 수 있다', () => {
+    const { sim, objective } = begin('S1-2');
+    const o = objective as TruckObjective;
+    const run = (cmd: Command, seconds: number) => {
+      for (let i = 0; i < seconds * SIM_HZ && !o.done; i++) {
+        sim.step(cmd);
+        o.update(sim, cmd);
+      }
+    };
+    // 낮게 든 채 트럭 쪽으로 선회하면 벽에 막힌다
+    run(on({ swing: -1 }), 4);
+    run(on(), 1);
+    const blocked = sim.swing;
+    expect(o.hits).toBe(1);
+    // 막힌 자리에서 붐을 올리면 적재함 벽 위로 올라간다
+    const before = sim.pose().baseY + sim.pose().wristY;
+    run(on({ boom: 1 }), 2.5);
+    const after = sim.pose().baseY + sim.pose().wristY;
+    expect(after - before).toBeGreaterThan(1);
+    expect(after).toBeGreaterThan(TRUCK_YARD.truck!.bedTop + 1.6);
+    // 올린 뒤에는 트럭 위로 선회할 수 있다
+    run(on({ swing: -1 }), 1.5);
+    expect(Math.abs(sim.swing - blocked)).toBeGreaterThan(0.2);
+    expect(o.hits).toBe(1);
+  });
+
   it('도로 코스: 도로를 벗어나 달린 시간을 잰다', () => {
     const { sim, objective } = begin('S3-1');
     const o = objective as DriveObjective;

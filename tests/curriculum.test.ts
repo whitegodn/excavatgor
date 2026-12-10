@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { finalize, ramp, scoreItem } from '../src/core/scoring/score';
 import { type Command, idleCommand, SIM_HZ } from '../src/core/sim/command';
-import { clamp, DEG } from '../src/core/sim/math';
+import { clamp, DEG, wrapAngle } from '../src/core/sim/math';
 import { LEVELS, PROVISIONAL_HURDLE, taskById, TASKS } from '../src/curriculum/excavatorLicense';
 import { CycleObjective } from '../src/curriculum/objectives/cycleObjective';
-import { bucketSpan, GateWatch } from '../src/curriculum/objectives/gate';
+import { bucketState, GateWatch } from '../src/curriculum/objectives/gate';
 import { PassObjective } from '../src/curriculum/objectives/passObjective';
 import { ProcedureObjective } from '../src/curriculum/objectives/procedureObjective';
 import { TargetObjective } from '../src/curriculum/objectives/targetObjective';
+import { Coach } from '../src/app/coach';
 import { Progress } from '../src/curriculum/progress';
 import type { Objective, TaskDef } from '../src/curriculum/task';
 import { Autopilot } from '../src/equipment/excavator/autopilot';
@@ -200,35 +201,150 @@ describe('굴착 사이클 과제 (L3)', () => {
       const run = (cmd: Command, seconds: number) => {
         for (let i = 0; i < seconds * SIM_HZ; i++) {
           sim.step(cmd);
-          const e = watch.update(sim, sim.tick);
-          if (e) events.push(e);
+          const e = watch.update(sim);
+          if (e) events.push(e.kind);
         }
       };
       run(on({ arm: -1 }), 1.0);
-      run(on({ boom: 1 }), boomSeconds);
+      // 버킷 바닥을 목표 높이에 맞춘다 (boomSeconds는 목표 바닥 높이로 쓴다)
+      for (let i = 0; i < 8 * SIM_HZ; i++) {
+        const err = boomSeconds - bucketState(sim).low;
+        if (Math.abs(err) < 0.03) break;
+        run(on({ boom: clamp(err * 3, -1, 1) }), 1 / SIM_HZ);
+      }
+      const span = bucketState(sim);
       run(on({ swing: -1 }), 2.4);
       run(on(), 1.5);
-      return { events, span: bucketSpan(sim), watch };
+      return { events, span, watch };
     };
-    // 처음 자세 그대로면 버킷이 줄(1.3m)보다 낮다
-    const low = swingThrough(0);
+    // 줄(1.3m)보다 낮게 지나가면 아래 줄 접촉
+    const low = swingThrough(0.9);
     expect(low.span.low).toBeLessThan(PROVISIONAL_HURDLE.height);
     expect(low.events).toEqual(['low']);
     expect(low.watch.hits).toBe(1);
-    // 붐을 끝까지 올리면 위쪽 제한선을 넘는다
-    const high = swingThrough(6);
+    // 너무 높이 들면 위쪽 제한선(4.0m)을 넘는다
+    const high = swingThrough(3.2);
     expect(high.span.high).toBeGreaterThan(PROVISIONAL_HURDLE.top!);
     expect(high.events).toEqual(['high']);
-    // 알맞게 올리면 통과
-    const ok = swingThrough(0.4);
+    // 줄과 제한선 사이로 맞추면 통과
+    const ok = swingThrough(1.9);
     expect(ok.span.low).toBeGreaterThan(PROVISIONAL_HURDLE.height);
     expect(ok.span.high).toBeLessThan(PROVISIONAL_HURDLE.top!);
     expect(ok.events).toEqual(['pass']);
     expect(ok.watch.passes).toBe(1);
   });
 
-  it('L3-3: 높이를 맞추고 여섯 번 왔다 갔다 하면 합격', () => {
+  it('통과 구역: 줄 근처에서 흔들기만 하면 세지 않고, 건너편까지 가야 한 번으로 센다', () => {
+    const sim = new ExcavatorSim(taskById('L3-3')!.site);
+    const watch = new GateWatch(PROVISIONAL_HURDLE);
+    const run = (cmd: Command, seconds: number) => {
+      for (let i = 0; i < seconds * SIM_HZ; i++) {
+        sim.step(cmd);
+        watch.update(sim);
+      }
+    };
+    run(on({ boom: 1 }), 0.9);
+    // 통과 구역(왼쪽 45°) 언저리에서만 좌우로 흔든다
+    run(on({ swing: -1 }), 1.1);
+    for (let n = 0; n < 4; n++) {
+      run(on({ swing: 1 }), 0.35);
+      run(on({ swing: -1 }), 0.35);
+    }
+    expect(watch.passes).toBe(0);
+    expect(watch.hits).toBe(0);
+    // 건너편(쏟는 쪽)까지 가면 한 번으로 센다
+    run(on({ swing: -1 }), 1.5);
+    run(on(), 1.5);
+    expect(watch.passes).toBe(1);
+  });
+
+  it('통과 구역: 기둥 사이가 아닌 곳으로 지나가거나 반대쪽으로 돌아가면 잘못 지나감으로 센다', () => {
+    const run = (sim: ExcavatorSim, watch: GateWatch, cmd: Command, seconds: number) => {
+      for (let i = 0; i < seconds * SIM_HZ; i++) {
+        sim.step(cmd);
+        watch.update(sim);
+      }
+    };
+    // 암을 다 당기면 버킷이 안쪽 기둥(3.1m)보다 가까워진다
+    const inner = new ExcavatorSim(taskById('L3-3')!.site);
+    const w1 = new GateWatch(PROVISIONAL_HURDLE);
+    run(inner, w1, on({ arm: 1 }), 2.0);
+    run(inner, w1, on({ boom: 1 }), 0.9);
+    expect(Math.min(inner.pose().wristR, inner.pose().tipR)).toBeLessThan(3.4);
+    run(inner, w1, on({ swing: -1 }), 2.4);
+    run(inner, w1, on(), 1.5);
+    expect(w1.counts.pole).toBe(1);
+    expect(w1.passes).toBe(0);
+
+    // 오른쪽으로 계속 돌아 뒤를 지나 쏟는 쪽으로 가면 통과 구역을 지나지 않은 것이다
+    const back = new ExcavatorSim(taskById('L3-3')!.site);
+    const w2 = new GateWatch(PROVISIONAL_HURDLE);
+    run(back, w2, on({ boom: 1 }), 0.9);
+    // 오른쪽으로 260° 돌면 뒤를 지나 쏟는 쪽(왼쪽 100°)에 닿는다
+    let turned = 0;
+    let prev = back.heading + back.swing;
+    for (let i = 0; i < 12 * SIM_HZ && turned < 258 * DEG; i++) {
+      run(back, w2, on({ swing: 1 }), 1 / SIM_HZ);
+      const now = back.heading + back.swing;
+      turned += wrapAngle(now - prev);
+      prev = now;
+    }
+    run(back, w2, on(), 2.0);
+    expect(w2.counts.around).toBe(1);
+    expect(w2.passes).toBe(0);
+  });
+
+  it('L3-3: 단계마다 자세를 맞춰 여섯 번 오가면 합격', () => {
     const { task, sim, objective } = begin('L3-3');
+    const o = objective as PassObjective;
+    const run = (cmd: Command, ticks: number, until?: () => boolean) => {
+      for (let i = 0; i < ticks && !o.done; i++) {
+        if (until?.()) return;
+        sim.step(cmd);
+        o.update(sim, cmd);
+      }
+    };
+    /** 버킷 바닥을 목표 높이에 맞춘다 */
+    const liftTo = (low: number) => {
+      for (let i = 0; i < 8 * SIM_HZ && !o.done; i++) {
+        const err = low - bucketState(sim).low;
+        if (Math.abs(err) < 0.03) return;
+        const cmd = on({ boom: clamp(err * 3, -1, 1) });
+        sim.step(cmd);
+        o.update(sim, cmd);
+      }
+    };
+    /** 목표 각도까지 선회한다 (관성으로 밀리는 만큼 미리 놓는다) */
+    const swingTo = (target: number) => {
+      for (let i = 0; i < 12 * SIM_HZ && !o.done; i++) {
+        const err = wrapAngle((target * DEG - sim.heading - sim.swing)) / DEG;
+        const vel = sim.swingVel / DEG;
+        if (Math.abs(err) < 2 && Math.abs(vel) < 3) return;
+        const cmd = on({ swing: clamp((err - (vel * Math.abs(vel)) / 110) / 6, -1, 1) });
+        sim.step(cmd);
+        o.update(sim, cmd);
+      }
+    };
+    let toDump = true;
+    for (let n = 0; n < 10 && !o.done; n++) {
+      const title = o.stage.title;
+      if (title.includes('오므린')) run(on({ bucket: 1 }), 6 * SIM_HZ, () => sim.bucket.stroke >= 0.62);
+      else if (title.includes('편')) run(on({ bucket: -1 }), 6 * SIM_HZ, () => sim.bucket.stroke <= 0.18);
+      liftTo(title.includes('바로 위') ? PROVISIONAL_HURDLE.height + 0.4 : 2.0);
+      swingTo(toDump ? -80 : -5);
+      toDump = !toDump;
+    }
+    expect(o.cleared).toBe(6);
+    expect(o.watch.hits).toBe(0);
+    expect(o.missed).toBe(0);
+    expect(o.done).toBe(true);
+    const result = score(task, sim, o);
+    expect(result.items.reduce((sum, it) => sum + it.max, 0)).toBe(100);
+    expect(result.pass).toBe(true);
+  });
+
+  it('L3-3: 단계의 자세가 아니면 지나가도 세지 않는다 (잘못 지나감도 아니다)', () => {
+    const { sim, objective } = begin('L3-3');
     const o = objective as PassObjective;
     const run = (cmd: Command, seconds: number) => {
       for (let i = 0; i < seconds * SIM_HZ && !o.done; i++) {
@@ -236,20 +352,45 @@ describe('굴착 사이클 과제 (L3)', () => {
         o.update(sim, cmd);
       }
     };
-    run(on({ arm: -1 }), 1.0);
-    run(on({ boom: 1 }), 0.4);
-    for (let k = 0; k < 3 && !o.done; k++) {
-      run(on({ swing: -1 }), 2.4);
-      run(on(), 1.2);
-      run(on({ swing: 1 }), 2.4);
-      run(on(), 1.2);
-    }
-    expect(o.watch.passes).toBe(6);
+    // 1단계는 "버킷을 오므린 채"인데, 버킷을 다 펴고 높이만 맞춰 건너간다
+    run(on({ bucket: -1 }), 4);
+    run(on({ boom: 1 }), 0.9);
+    run(on({ swing: -1 }), 2.4);
+    run(on(), 1.2);
+    expect(o.cleared).toBe(0);
+    expect(o.missed).toBe(1);
     expect(o.watch.hits).toBe(0);
-    expect(o.done).toBe(true);
-    const result = score(task, sim, o);
-    expect(result.items.reduce((sum, it) => sum + it.max, 0)).toBe(100);
-    expect(result.pass).toBe(true);
+  });
+
+  it('통과 구역에 낮게 다가가면 닿기 전에 알려 주고, 시험 방식에서는 화면에 띄우지 않는다', () => {
+    const play = (muted: boolean) => {
+      const task = taskById('L3-4')!;
+      const sim = new ExcavatorSim(task.site, undefined, task.start);
+      const o = task.create!(sim) as CycleObjective;
+      const coach = new Coach();
+      coach.muted = muted;
+      coach.gate = o.watch;
+      const shown: string[] = [];
+      const run = (cmd: Command, seconds: number) => {
+        for (let i = 0; i < seconds * SIM_HZ && !o.done; i++) {
+          sim.step(cmd);
+          const before = coach.notice?.text;
+          coach.update(sim, cmd, 'ISO');
+          o.update(sim, cmd);
+          if (coach.notice && coach.notice.text !== before) shown.push(coach.notice.text);
+        }
+      };
+      // 처음 자세는 버킷이 줄(1.3m)보다 낮다. 그대로 통과 구역 쪽으로 선회한다
+      run(on({ swing: -1 }), 1.3);
+      return { shown, log: [...coach.log.keys()] };
+    };
+    const open = play(false);
+    const exam = play(true);
+    const warn = (xs: string[]) => xs.some((t) => t.includes('이 높이로 선회하면 아래 줄에 닿습니다'));
+    // 도움이 있는 과제에서는 화면에 뜨고, 시험 방식에서는 기록만 남는다
+    expect(warn(open.shown)).toBe(true);
+    expect(warn(exam.shown)).toBe(false);
+    expect(warn(exam.log)).toBe(true);
   });
 
   it('L3-4: 버킷을 높이 들고 선회하면 장애물에 닿지 않고 합격', () => {

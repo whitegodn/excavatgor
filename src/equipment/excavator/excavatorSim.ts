@@ -38,7 +38,7 @@ const SPOOLS = ['swing', 'arm', 'boom', 'bucket', 'travelL', 'travelR'] as const
 type DropCause = 'dig' | 'pour' | 'slip';
 
 /** 사이클이 인정되지 않은 이유 */
-export type CycleFault = '' | 'returned' | 'none' | 'spill' | 'source';
+export type CycleFault = 'open' | '' | 'returned' | 'none' | 'spill' | 'source';
 
 export interface CycleReport {
   valid: boolean;
@@ -299,7 +299,7 @@ export class ExcavatorSim {
           x: this.x,
           z: this.z,
           heading: this.heading,
-          hit: this.truckContact(p0),
+          hit: this.truckContact(p0, ExcavatorSim.BODY_MARGIN),
         }
       : null;
 
@@ -367,7 +367,7 @@ export class ExcavatorSim {
 
     // 덤프트럭은 단단하다: 버킷이 적재함 벽보다 낮은 채로 트럭 자리에 들어가려 하면 그 움직임을 막는다
     this.truckBlocked = false;
-    if (held && !held.hit && this.truckContact(this.pose())) {
+    if (held && !held.hit) {
       const moved = { swing: this.swing, x: this.x, z: this.z, heading: this.heading };
       const undoBody = () => {
         this.swing = held.swing;
@@ -375,32 +375,33 @@ export class ExcavatorSim {
         this.z = held.z;
         this.heading = held.heading;
       };
-      // 먼저 선회·주행만 되돌려 본다. 그래도 닿으면 팔(붐·암·버킷)의 움직임이 원인이다
-      undoBody();
-      let bodyStopped = true;
-      if (this.truckContact(this.pose())) {
+      const redoBody = () => {
         this.swing = moved.swing;
         this.x = moved.x;
         this.z = moved.z;
         this.heading = moved.heading;
-        this.boom.length = held.boom;
-        this.arm.length = held.arm;
-        this.bucket.length = held.bucket;
-        bodyStopped = false;
-        if (this.truckContact(this.pose())) {
-          undoBody();
-          bodyStopped = true;
+      };
+      // 선회·주행으로 트럭에 다가간 것인지 먼저 본다 (넓은 범위)
+      if (this.truckContact(this.pose(), ExcavatorSim.BODY_MARGIN)) {
+        undoBody();
+        if (this.truckContact(this.pose(), ExcavatorSim.BODY_MARGIN)) {
+          // 몸을 되돌려도 닿는다면 팔이 적재함 벽에 들어간 것이다 (좁은 범위로 다시 본다)
+          redoBody();
+          if (this.truckContact(this.pose(), ExcavatorSim.ARM_MARGIN)) {
+            this.boom.length = held.boom;
+            this.arm.length = held.arm;
+            this.bucket.length = held.bucket;
+            undoBody();
+          }
         }
-      }
-      if (bodyStopped) {
         this.swingVel = 0;
         this.swingAcc = 0;
         this.trackL = 0;
         this.trackR = 0;
         this.prevV = 0;
         this.prevYaw = 0;
+        this.truckBlocked = true;
       }
-      this.truckBlocked = true;
     }
 
     // 7) 버킷과 흙
@@ -516,6 +517,25 @@ export class ExcavatorSim {
     this.report(true, '', this.lastCycleTime);
     this.cycleStartTick = this.tick + 1;
     this.awaitingReturn = false;
+  }
+
+  /**
+   * 아직 끝나지 않은 사이클. 흙을 조금이라도 옮겼으면 그 내역을 돌려준다.
+   * 과제가 끝난 뒤 "이 흙은 어느 사이클 것인가"를 설명하는 데 쓴다.
+   */
+  openCycle(): CycleReport | null {
+    const moved = this.cycleDumped + this.cycleSpilled + this.cycleReturned;
+    if (moved < 0.02) return null;
+    return {
+      valid: false,
+      fault: 'open',
+      time: this.cycleStartTick < 0 ? 0 : (this.tick - this.cycleStartTick) * DT,
+      captured: this.cycleCaptured,
+      dumped: this.cycleDumped,
+      spilled: this.cycleSpilled,
+      returned: this.cycleReturned,
+      leftover: this.load,
+    };
   }
 
   private report(valid: boolean, fault: CycleFault, time: number): void {
@@ -680,8 +700,13 @@ export class ExcavatorSim {
     return total;
   }
 
-  /** 버킷(핀이나 날 끝)이 적재함 벽보다 낮은 채로 덤프트럭 자리에 들어가 있는가 */
-  private truckContact(p: Pose): boolean {
+  /**
+   * 버킷(핀이나 날 끝)이 적재함 벽보다 낮은 채로 덤프트럭 자리에 들어가 있는가.
+   *
+   * margin이 클수록 트럭을 넓게 본다. 선회·주행은 넓게 보아 멀찍이 세우고,
+   * 붐·암·버킷은 좁게 본다. 그래야 선회가 막힌 자리에서도 붐을 올려 빠져나올 수 있다.
+   */
+  private truckContact(p: Pose, margin: number): boolean {
     const truck = this.site.truck;
     if (!truck) return false;
     if (p.baseY + Math.min(p.tipY, p.wristY) - 0.15 >= truck.bedTop) return false;
@@ -689,10 +714,14 @@ export class ExcavatorSim {
     for (const r of [p.wristR, p.tipR]) {
       const x = p.baseX + p.fwdX * r;
       const z = p.baseZ + p.fwdZ * r;
-      if (x > zn.x0 - 0.2 && x < zn.x1 + 0.2 && z > zn.z0 - 0.2 && z < zn.z1 + 0.2) return true;
+      if (x > zn.x0 - margin && x < zn.x1 + margin && z > zn.z0 - margin && z < zn.z1 + margin) return true;
     }
     return false;
   }
+
+  /** 선회·주행을 멈추는 범위 (팔보다 넓다) */
+  private static readonly BODY_MARGIN = 0.45;
+  private static readonly ARM_MARGIN = 0.2;
 
   /** 버킷의 흙 vol을 (r, y) 아래 지면에 떨어뜨리고, 떨어진 곳에 따라 덤프/흘림으로 기록한다. */
   private drop(vol: number, r: number, y: number, p: Pose, cause: DropCause = 'slip'): void {

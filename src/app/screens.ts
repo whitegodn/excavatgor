@@ -322,18 +322,19 @@ export class Screens {
             .map(
               (c, i) => `<tr class="${c.valid ? '' : 'bad'}">
                 <td>${i + 1}</td>
-                <td>${c.valid ? '인정' : (FAULT_LABEL[c.fault] ?? '세지 않음')}</td>
+                <td>${c.valid ? '인정' : c.fault === 'open' ? '진행 중' : (FAULT_LABEL[c.fault] ?? '세지 않음')}</td>
                 <td>${c.valid ? `${c.time.toFixed(1)}초` : '—'}</td>
                 <td>${c.dumped.toFixed(2)}</td><td>${c.spilled.toFixed(2)}</td><td>${c.returned.toFixed(2)}</td>
               </tr>`,
             )
             .join('')}
-        </table>`
+        </table>
+        <p class="hint">"진행 중"은 과제가 끝날 때 아직 마치지 못한 사이클입니다. 그 흙도 위 채점의 흘림 합계에는 들어갑니다.</p>`
       : '';
     const notes = extra.notes.length
       ? `<h2>과제 중 나온 실수 알림</h2><ul class="notes">${extra.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>`
       : '';
-    const verdict = score.pass ? '합격' : score.fatal ? '실격' : '불합격';
+    const verdict = score.pass ? '합격' : score.fatal ? '실격 (점수와 상관없이 불합격)' : '불합격';
     this.show(`
       <p class="sub">레벨 ${task.level} · ${task.id} · ${esc(task.title)}${task.provisional ? ' · <em>임시 규격</em>' : ''}</p>
       <div class="verdict ${score.pass ? 'pass' : 'fail'}">

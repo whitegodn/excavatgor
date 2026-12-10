@@ -142,6 +142,8 @@ function begin(t: TaskDef | null): void {
   coach.reset();
   // 도움 없는 과제(시험 방식)에서는 코치가 화면에 말하지 않고 기록만 한다. 기록은 결과 화면에 나온다
   coach.muted = t?.coach === 'none';
+  // 통과 구역이 있는 과제에서는 닿기 전에 미리 알려 준다 (시험 방식에서는 기록만 남는다)
+  coach.gate = objective instanceof CycleObjective ? objective.watch : null;
   practiceGate = null;
   world.setSim(sim);
   mode = 'play';
@@ -180,7 +182,7 @@ function finishTask(): void {
   const o = objective!;
   showResult(finalize(t.score!(o.metrics(sim), o), o.fatal, t.passScore), {
     notes: [...coach.log].map(([text, n]) => (n > 1 ? `${text} (${n}번)` : text)),
-    cycles: o instanceof CycleObjective ? o.reports : [],
+    cycles: o instanceof CycleObjective ? o.history(sim) : [],
   });
 }
 
@@ -406,8 +408,8 @@ function tick(): void {
   if (!task || objective instanceof CycleObjective || objective instanceof TruckObjective) coach.update(sim, cmd, pattern);
   else coach.expire(sim);
   if (!task && practiceGate) {
-    const event = practiceGate.update(sim, sim.tick);
-    if (event === 'pass') coach.say(sim, 'gatePass', `통과 구역을 깨끗하게 지나갔습니다 (${practiceGate.passes}번째)`, 'good', 3, 0);
+    const event = practiceGate.update(sim);
+    if (event?.kind === 'pass') coach.say(sim, 'gatePass', `통과 구역을 깨끗하게 지나갔습니다 (${practiceGate.passes}번째)`, 'good', 3, 0);
     else if (event) coach.push(sim, practiceGate.message(event), 'warn');
   }
   if (objective) {

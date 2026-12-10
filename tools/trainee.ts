@@ -87,6 +87,7 @@ const ramp = new LeverRamp();
 const coach = new Coach();
 // 앱과 같게: 도움 없는 과제에서는 코치가 화면에 말하지 않고 기록만 한다
 coach.muted = task?.coach === 'none';
+coach.gate = objective instanceof CycleObjective ? objective.watch : null;
 const switches = { engineOn: false, locked: true, rpm: 8, belt: false, horn: false, fast: false };
 let pattern: LeverPattern = 'ISO';
 /** 한 단계 동안 화면에 떴던 알림과, 가장 컸던 동시 조작 감속 */
@@ -231,13 +232,16 @@ for (const raw of script.split(';')) {
 if (task && objective) {
   if (objective.done) {
     const score = finalize(task.score!(objective.metrics(sim), objective), objective.fatal, task.passScore);
-    console.log(`\n===== 결과: ${score.pass ? '합격' : score.fatal ? '실격' : '불합격'} · ${score.total}점 / 100 (합격선 ${score.passScore}점) =====`);
+    console.log(`\n===== 결과: ${score.pass ? '합격' : score.fatal ? '실격 (점수와 상관없이 불합격)' : '불합격'} · ${score.total}점 / 100 (합격선 ${score.passScore}점) =====`);
     if (score.fatal) console.log(`  실격 사유: ${score.fatal}`);
     for (const it of score.items) console.log(`  ${it.label}: ${it.points} / ${it.max} — ${it.detail}`);
-    if (objective instanceof CycleObjective && objective.reports.length) {
-      console.log('  [사이클별 기록]');
-      objective.reports.forEach((c, i) =>
-        console.log(`    ${i + 1}. ${c.valid ? `인정 ${c.time.toFixed(1)}초` : `세지 않음(${c.fault})`} · 쏟음 ${c.dumped.toFixed(2)} · 구역 밖 ${c.spilled.toFixed(2)} · 떨어뜨림 ${c.returned.toFixed(2)}`),
+    if (objective instanceof CycleObjective) {
+      const history = objective.history(sim);
+      console.log(`  [사이클별 기록]${history.length ? '' : ' (없음)'}`);
+      history.forEach((c, i) =>
+        console.log(
+          `    ${i + 1}. ${c.valid ? `인정 ${c.time.toFixed(1)}초` : c.fault === 'open' ? '진행 중(세지 않음)' : `세지 않음(${c.fault})`} · 쏟음 ${c.dumped.toFixed(2)} · 구역 밖 ${c.spilled.toFixed(2)} · 떨어뜨림 ${c.returned.toFixed(2)}`,
+        ),
       );
     }
     if (coach.log.size) {

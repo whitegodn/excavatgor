@@ -109,7 +109,13 @@ function haulScore(par: number, limit: number) {
   return (m: Metrics): ScoreItem[] => {
     const all = m.cycles >= m.target;
     return [
-      scoreItem('work', '운반량', 40, ramp(m.dumped, m.target * 0.45, m.target * 0.1), `파란 구역에 ${m.dumped.toFixed(2)}m³, ${m.cycles}/${m.target}회`),
+      scoreItem(
+        'work',
+        '운반량',
+        40,
+        ramp(m.dumped, m.target * 0.45, m.target * 0.1),
+        `파란 구역에 ${m.dumped.toFixed(2)}m³, ${m.cycles}/${m.target}회 (${(m.target * 0.45).toFixed(2)}m³ 이상 만점, ${(m.target * 0.1).toFixed(2)}m³ 이하 0점)`,
+      ),
       scoreItem(
         'clean',
         '흘림',
@@ -129,7 +135,7 @@ function haulScore(par: number, limit: number) {
         '안전',
         15,
         m.belt > 0 ? 0 : Math.max(0, 15 - 5 * (m.hurdleHits ?? 0)) / 15,
-        m.belt > 0 ? '안전벨트 미착용' : m.hurdleHits > 0 ? `통과 구역 접촉 ${m.hurdleHits}회 (1회 5점)` : '위반 없음',
+        m.belt > 0 ? '안전벨트 미착용' : m.hurdleHits > 0 ? `통과 구역 잘못 지나감 ${m.hurdleHits}회 (1회 5점)` : '위반 없음',
       ),
     ];
   };
@@ -261,10 +267,11 @@ export const STAGES: TaskDef[] = [
     brief: [
       '굴착 구역과 파란 구역 사이에 기둥 두 개가 서 있습니다. 버킷은 그 사이의 통과 구역으로 지나가야 합니다.',
       '버킷 바닥은 아래 줄(1.3m)보다 높게, 버킷 위쪽은 통과 제한선(4.0m)보다 낮게 맞추고 선회하세요. 초록빛 막이 지나갈 자리입니다.',
+      '기둥은 장비에서 3.1m와 8.8m에 있습니다. 그 사이로 지나가야 하고, 반대쪽으로 돌아가면 안 됩니다. 덤프트럭 때처럼 높이 들면 제한선에 걸립니다.',
       '세 번 파서 쏟습니다. 단계 안내는 없고 실수 알림은 나옵니다. 줄이나 제한선에 3번 닿으면 실격입니다.',
       '높이 맞추기가 처음이면 시험 코스의 L3-3(버킷 통과 구역 높이 연습)을 먼저 해 보세요.',
     ],
-    passText: '60점 이상. 운반량 40, 흘림 20, 시간 25, 안전 15. 통과 구역에 3번 닿으면 실격.',
+    passText: '60점 이상. 운반량 40, 흘림 20, 시간 25, 안전 15. 통과 구역을 3번 잘못 지나가면 실격.',
     coach: 'notices',
     timeLimit: 300,
     passScore: 60,

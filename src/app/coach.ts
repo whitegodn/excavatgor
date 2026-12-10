@@ -2,6 +2,8 @@ import type { LeverPattern } from '../core/input/levers';
 import { type Command, SIM_HZ } from '../core/sim/command';
 import { DEG } from '../core/sim/math';
 import type { CycleFault, ExcavatorSim } from '../equipment/excavator/excavatorSim';
+import type { GateWatch } from '../curriculum/objectives/gate';
+import { gateGaps, bucketState } from '../curriculum/objectives/gate';
 import { bucketView, keyFor } from './guide';
 
 export interface Notice {
@@ -11,7 +13,7 @@ export interface Notice {
   until: number;
 }
 
-const FAULT_TEXT: Record<Exclude<CycleFault, ''>, string> = {
+const FAULT_TEXT: Record<Exclude<CycleFault, '' | 'open'>, string> = {
   returned: '담은 흙을 노란 구역에 거의 다 도로 떨어뜨려 사이클로 세지 않았습니다',
   none: '파란 구역에 들어간 흙이 거의 없어 사이클로 세지 않았습니다',
   spill: '쏟은 흙의 40% 넘게 구역 밖에 떨어져 사이클로 세지 않았습니다',
@@ -26,6 +28,8 @@ export class Coach {
   notice: Notice | null = null;
   /** true면 화면에 띄우지 않고 기록만 한다 (도움 없는 시험 방식 과제) */
   muted = false;
+  /** 과제에 버킷 통과 구역이 있으면 그 판정기. 닿기 전에 미리 알려 주는 데 쓴다 */
+  gate: GateWatch | null = null;
   /** 이번 과제에서 나온 실수 알림과 횟수. 결과 화면에 보여 준다 */
   readonly log = new Map<string, number>();
   private spilled = 0;
@@ -60,6 +64,7 @@ export class Coach {
     this.cooldown.clear();
     this.log.clear();
     this.muted = false;
+    this.gate = null;
   }
 
   private announce(sim: ExcavatorSim, text: string, kind: Notice['kind'], seconds: number, force = false): void {
@@ -126,7 +131,7 @@ export class Coach {
         ];
         if (r.leftover > 0.03) parts.push(`버킷에 남김 ${r.leftover.toFixed(2)} (다음엔 끝까지 펴서 다 쏟으세요)`);
         this.announce(sim, `사이클 ${sim.cycles} 완료 · ${parts.join(' · ')}`, 'good', 8);
-      } else if (r.fault !== '') {
+      } else if (r.fault !== '' && r.fault !== 'open') {
         this.announce(sim, FAULT_TEXT[r.fault], 'warn', 7);
       }
     }
@@ -244,7 +249,7 @@ export class Coach {
         'leftover',
         truck
           ? `버킷에 흙이 ${sim.load.toFixed(2)}m³ 남아 있습니다. 트럭 위에서 버킷을 끝까지 펴서 다 쏟고 돌아오세요`
-          : `버킷에 흙이 ${sim.load.toFixed(2)}m³ 남아 있어 사이클이 아직 끝나지 않았습니다. 파란 구역에서 마저 쏟으세요`,
+          : `버킷에 흙이 ${sim.load.toFixed(2)}m³ 남아 있어 사이클이 아직 끝나지 않았습니다. 파란 구역에서 마저 쏟으세요 (여기서 떨어뜨리면 "들다가 떨어뜨림"으로 감점되고 사이클은 그대로 끝납니다)`,
         'warn',
         6,
         10,
@@ -276,6 +281,34 @@ export class Coach {
         this.say(sim, 'touch', `버킷 날이 땅에 들어갔습니다. 붐은 그만 내리고 암을 당기세요 ${key('armIn')}`, 'good');
       } else {
         this.say(sim, 'stuck', `버킷이 흙에 막혔습니다. 붐을 살짝 올리거나 ${key('boomUp')} 버킷을 오므리세요 ${key('curl')}`);
+      }
+    }
+
+    // 통과 구역으로 낮게/높게 다가가는 중이면 닿기 전에 알려 준다 (시험 방식에서는 기록만 된다)
+    if (active && this.gate) {
+      const off = this.gate.angleFromGate(sim);
+      const toGate = Math.abs(off) < 22 && sim.swingVel * off < 0 && Math.abs(sim.swingVel) > 5 * DEG;
+      if (toGate) {
+        const g = gateGaps(bucketState(sim), this.gate.gate);
+        if (g.over < 0) {
+          this.say(
+            sim,
+            'gateLow',
+            `이 높이로 선회하면 아래 줄에 닿습니다 (줄보다 ${(-g.over).toFixed(2)}m 낮음). ${key('boomUp')} 붐을 올리거나 ${key('curl')} 버킷을 오므리세요`,
+            'warn',
+            5,
+            4,
+          );
+        } else if (g.under < 0) {
+          this.say(
+            sim,
+            'gateHigh',
+            `이 높이로 선회하면 위쪽 제한선을 넘습니다 (제한선보다 ${(-g.under).toFixed(2)}m 높음). ${key('boomDown')} 붐을 내리세요`,
+            'warn',
+            5,
+            4,
+          );
+        }
       }
     }
 

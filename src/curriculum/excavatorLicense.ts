@@ -3,7 +3,7 @@ import { ramp, scoreItem, type ScoreItem } from '../core/scoring/score';
 import { DEG } from '../core/sim/math';
 import { TRAINING_YARD } from '../sites/site';
 import { CycleObjective, type Hurdle } from './objectives/cycleObjective';
-import { PassObjective } from './objectives/passObjective';
+import { PASS_STAGES, PassObjective } from './objectives/passObjective';
 import { ProcedureObjective } from './objectives/procedureObjective';
 import { type JointTarget, TargetObjective } from './objectives/targetObjective';
 import type { LevelDef, Metrics, TaskDef } from './task';
@@ -56,7 +56,7 @@ function cycleScore(par: number, limit: number, hurdle = false) {
         '작업량',
         40,
         ramp(m.dumped, m.target * 0.5, m.target * 0.15),
-        `인정된 ${m.cycles}/${m.target}사이클로 파란 구역에 ${m.dumped.toFixed(2)}m³ (${(m.target * 0.5).toFixed(1)}m³ 이상 만점)${skipped}`,
+        `인정된 ${m.cycles}/${m.target}사이클로 파란 구역에 ${m.dumped.toFixed(2)}m³ (${(m.target * 0.5).toFixed(1)}m³ 이상 만점, ${(m.target * 0.15).toFixed(1)}m³ 이하 0점)${skipped}`,
       ),
       scoreItem(
         'clean',
@@ -338,36 +338,37 @@ export const TASKS: TaskDef[] = [
     id: 'L3-3',
     level: 3,
     title: '버킷 통과 구역 높이 연습',
-    summary: '줄과 제한선 사이로 버킷을 여섯 번 지나가기',
+    summary: '자세를 바꿔 가며 줄과 제한선 사이로 여섯 번 오가기',
     brief: [
       '실기시험의 굴착작업에는 굴착 지점과 쏟는 지점 사이에 기둥(폴) 두 개가 서 있습니다. 버킷은 그 사이의 "버킷 통과 구역"으로만 지나가야 합니다.',
       '아래에는 줄(1.3m)이, 위에는 가상의 통과 제한선(4.0m)이 있습니다. 버킷 바닥은 줄보다 높게, 버킷 위쪽은 제한선보다 낮게 맞추세요. 초록빛 막이 지나갈 자리입니다.',
-      '흙은 파지 않습니다. 높이를 맞춘 뒤 선회로 통과 구역을 왼쪽·오른쪽으로 여섯 번 지나가면 끝입니다.',
-      '오른쪽 과제 표시에 버킷 바닥과 위쪽 높이가 나오고, 왼쪽 자세 그림에 두 선이 그려집니다.',
+      '기둥은 장비에서 3.1m와 8.8m에 있습니다. 암으로 거리를 맞춰 그 사이로 지나가세요. 안쪽이나 바깥쪽으로 빠지면 세지 않습니다.',
+      '세 단계를 두 번씩 합니다. ① 버킷을 오므린 채(흙을 나를 때) ② 버킷을 편 채(쏟은 직후) ③ 줄 바로 위 0.1~0.7m로 낮게. 자세에 따라 붐을 안 건드려도 높이가 달라집니다.',
+      '한 번 지나간 것은 건너편까지 가야 셉니다. 흙은 파지 않습니다.',
       '※ 두 선의 높이는 공식 도면을 확인하기 전의 임시 값입니다.',
     ],
-    passText: '60점 이상. 통과 50, 접촉 없음 30, 시간 20. 안전벨트 없이 움직이면 실격.',
+    passText: '60점 이상. 통과 50, 잘못 지나감 없음 30, 시간 20. 안전벨트 없이 움직이면 실격.',
     coach: 'full',
-    timeLimit: 180,
+    timeLimit: 240,
     passScore: 60,
     provisional: true,
     site: TRAINING_YARD,
-    create: () => new PassObjective(PROVISIONAL_HURDLE, 6, 180),
+    create: () => new PassObjective(PROVISIONAL_HURDLE, PASS_STAGES, 240),
     score: (m) => [
-      scoreItem('pass', '통과', 50, m.passes / m.target, `깨끗한 통과 ${m.passes} / ${m.target}번`),
+      scoreItem('pass', '통과', 50, m.passes / m.target, `단계까지 맞춘 통과 ${m.passes} / ${m.target}번${m.missed > 0 ? ` (자세가 달라 세지 않음 ${m.missed}번)` : ''}`),
       scoreItem(
         'clean',
-        '접촉 없음',
+        '잘못 지나감 없음',
         30,
         m.belt > 0 ? 0 : Math.max(0, 30 - 10 * m.hits) / 30,
-        m.belt > 0 ? '안전벨트 미착용' : m.hits === 0 ? '줄과 제한선에 닿지 않음' : `접촉 ${m.hits}회 (1회 10점)`,
+        m.belt > 0 ? '안전벨트 미착용' : m.hits === 0 ? '줄·제한선·기둥에 걸리지 않음' : `잘못 지나감 ${m.hits}회 (1회 10점, 3회면 0점)`,
       ),
       scoreItem(
         'time',
         '시간',
         20,
-        m.passes >= m.target ? ramp(m.time, 70, 180) : 0,
-        m.passes >= m.target ? `${m.time.toFixed(1)}초 (70초 이내 만점, 180초부터 0점)` : '횟수를 채우지 못해 0점',
+        m.passes >= m.target ? ramp(m.time, 55, 180) : 0,
+        m.passes >= m.target ? `${m.time.toFixed(1)}초 (55초 이내 만점, 180초부터 0점)` : '횟수를 채우지 못해 0점',
       ),
     ],
   },
@@ -377,12 +378,13 @@ export const TASKS: TaskDef[] = [
     title: '통과 구역 지나 쏟기 (시험 방식)',
     summary: '버킷 통과 구역을 지나 4사이클, 도움 없음',
     brief: [
-      '굴착 구역과 덤프 구역 사이에 버킷 통과 구역이 있습니다. 버킷을 아래 줄(1.3m)보다 높게, 위쪽 통과 제한선(4.0m)보다 낮게 들고 선회해야 합니다.',
+      '굴착 구역과 덤프 구역 사이에 버킷 통과 구역이 있습니다. 버킷을 아래 줄(1.3m)보다 높게, 위쪽 통과 제한선(4.0m)보다 낮게, 두 기둥(장비에서 3.1m와 8.8m) 사이로 지나가야 합니다.',
+      '굴착 쪽과 쏟는 쪽은 통과 구역으로만 오갑니다. 반대쪽으로 돌아가면 잘못 지나간 것으로 셉니다.',
       '4사이클을 4분 안에 합니다. 단계 안내와 실수 알림이 없고, 줄이나 제한선에 닿았을 때만 알려 줍니다. 결과 화면에서 사이클별 기록과 실수를 볼 수 있습니다.',
-      '줄이나 제한선에 닿으면 감점이고, 3번 닿으면 실격입니다. (실제 시험에서는 한 번만 닿아도 실격입니다.)',
+      '잘못 지나가면 감점이고, 3번이면 실격입니다. (실제 시험에서는 한 번만 닿아도 실격입니다.)',
       '※ 두 선의 높이, 시간, 횟수, 감점·실격 기준은 공식 시험 규격을 확인하기 전의 임시 값입니다.',
     ],
-    passText: '60점 이상. 통과 구역에 3번 닿거나 안전벨트 없이 움직이면 실격.',
+    passText: '60점 이상. 작업량 40, 흘림 20, 시간 25, 안전 15. 통과 구역을 3번 잘못 지나가거나 안전벨트 없이 움직이면 실격.',
     coach: 'none',
     timeLimit: 240,
     passScore: 60,
