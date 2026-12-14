@@ -1,0 +1,130 @@
+body.screen-open { background: #101922; }
+body.screen-open #view { visibility: hidden; }
+#screen:has(.landing) {
+  background: radial-gradient(ellipse at 52% 35%, #293d4c, #0a1017 78%);
+}
+#screen .card:has(.landing) {
+  width: min(1060px, 100%);
+  border: 0;
+  background: none;
+  padding: 6px;
+}
+.landing { word-break: keep-all; }
+.hero {
+  background: #101922 url('./yard.svg') right center / cover no-repeat;
+  aspect-ratio: 960/330;
+  border-radius: 18px 18px 0 0;
+  padding: 5%;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--accent);
+  font: 800 clamp(11px,1.2vw,15px) system-ui;
+  letter-spacing: .16em;
+}
+.brand i {
+  width: 38px;
+  height: 15px;
+  transform: skew(-26deg);
+  background: repeating-linear-gradient(to right, currentColor 0 8px, transparent 8px 13px);
+}
+#screen .hero h1 {
+  margin: 2.8% 0 0;
+  font-size: clamp(32px,6.5vw,76px);
+  line-height: 1.1;
+  letter-spacing: -.065em;
+  font-weight: 900;
+}
+.modes, .fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  gap: 12px;
+}
+.modes { background: #101922; padding: 0 20px 20px; border-radius: 0 0 18px 18px; }
+#screen .modes button, #screen .fields button {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  text-align: left;
+  gap: 8px;
+  transition: background .16s, border-color .16s;
+}
+#screen .modes button {
+  --tone: #8fcaff;
+  padding: clamp(14px,2vw,26px);
+  background: #1c2936;
+}
+#screen .modes button:nth-child(2) { --tone: var(--accent); }
+#screen .modes button:nth-child(3) { --tone: #6ee1c4; }
+#screen .modes button:hover, #screen .modes button:focus-visible {
+  border-color: var(--tone);
+  background: #273847;
+}
+.modes svg {
+  stroke: var(--tone);
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+  width: 28px;
+}
+.modes b { font-size: clamp(19px,2vw,26px); letter-spacing: -.045em; }
+.modes button > span { color: #c1ccda; font-size: 14px; margin-bottom: 14px; }
+.modes strong {
+  color: var(--tone);
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 14px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.modes strong span { font-size: 20px; }
+.footnote, .options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 16px 0;
+}
+.footnote { justify-content: space-between; color: var(--muted); font-size: 13px; padding: 0 20px; }
+#screen .back { padding: 0; margin-bottom: 14px; background: none; border: none; color: var(--accent); }
+.intro { margin: 0 0 22px; color: #c1ccda; }
+#screen .fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+#screen .fields button { gap: 3px; padding: 14px 18px; }
+#screen .fields button small { margin: 0; }
+#screen .fields button:hover, #screen .options button[aria-pressed=true] { border-color: var(--accent); }
+.options i { display: inline-block; width: 12px; height: 12px; margin-right: 7px; border-radius: 50%; }
+.options button:disabled { opacity: .6; cursor: default; }
+#screen details { border-top: 1px solid var(--line); padding: 12px 0; }
+#screen details:first-of-type { margin-top: 20px; }
+#screen summary { cursor: pointer; color: var(--accent); font-weight: bold; }
+#screen summary small { float: right; color: var(--muted); }
+#screen details .tasks { margin-top: 12px; }
+.dispatch { border-left: 3px solid var(--accent); padding: 12px; background: #ffffff0d; }
+@media (max-width: 720px) {
+  #screen { padding: 8px; }
+  #screen .card { padding: 16px; }
+  #screen .fields, .modes { grid-template-columns: 1fr; }
+  #screen .modes button { display: grid; grid-template-columns: 30px 1fr; gap: 4px 12px; }
+  .modes button > span, .modes strong { grid-column: 2; margin: 0; }
+  .modes strong { padding-top: 0; border: none; }
+  .modes { padding: 0 10px 10px; gap: 8px; }
+  #screen .hero h1 { font-size: 7vw; }
+  .brand { font-size: 8px; gap: 6px; }
+  .brand i { width: 21px; height: 10px; }
+  #screen header, #screen footer { flex-wrap: wrap; }
+  #screen button.task { grid-template-columns: 42px 1fr; }
+  #screen .task .tm { grid-column: 2; }
+}
+
+/* 기본 화면은 작업 목표와 적재량만 표시한다. */
+#hud.compact #pose,
+#hud.compact #digMetrics > :nth-child(n+4),
+#hud.compact .chips > :nth-child(n+4):not(#chipFast) { display: none; }
+#hud.compact #digMetrics h2 { display: none; }
+#hud.compact #taskBox .sep:last-child { margin-bottom: 6px; }
+#hud.compact #metrics:has(#digMetrics.hidden) #taskBox .sep { display: none; }

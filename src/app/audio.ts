@@ -1,6 +1,10 @@
 import type { ExcavatorSim } from '../equipment/excavator/excavatorSim';
 
+import { Recordings } from './recordings';
+
 export interface AudioState {
+  active: boolean;
+  cab: boolean;
   sim: ExcavatorSim;
   /** 장비 소리를 낼 상황인가 (조작 화면이고 시동이 켜져 있음) */
   engineOn: boolean;
@@ -10,13 +14,14 @@ export interface AudioState {
 }
 
 /**
- * 장비 소리. 녹음 파일 없이 브라우저의 소리 합성(Web Audio)으로 만든다.
+ * 장비 소리. 현장 녹음과 실시간 합성음을 혼합한다.
  * 엔진음은 엔진 다이얼과 부하에 따라 높낮이와 크기가 변하고,
  * 유압·선회·궤도·굴착·쏟기 소리는 장비의 실제 움직임에서 값을 받아 온다.
  */
 export class SimAudio {
   muted = false;
   private ctx: AudioContext | null = null;
+  private recordings!: Recordings;
   private master!: GainNode;
   private noise!: AudioBuffer;
   private p: Record<string, AudioParam> = {};
@@ -39,6 +44,7 @@ export class SimAudio {
     const comp = ctx.createDynamicsCompressor();
     this.master.connect(comp).connect(ctx.destination);
 
+    this.recordings = new Recordings(ctx, this.master);
     this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const data = this.noise.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
@@ -164,6 +170,7 @@ export class SimAudio {
 
   /** 실린더가 끝까지 가서 멈출 때의 둔탁한 소리 */
   private clunk(): void {
+    if (this.recordings.impact()) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
     const o = ctx.createOscillator();
@@ -184,6 +191,7 @@ export class SimAudio {
     const sim = s.sim;
     const sp = sim.spool;
     const on = s.engineOn;
+    this.recordings.update(s.active, on, s.cab);
     const work = Math.abs(sp.boom) + Math.abs(sp.arm) + Math.abs(sp.bucket);
     const swing = Math.abs(sim.swingVel) / sim.spec.swingMax;
     const travel = (Math.abs(sim.trackL) + Math.abs(sim.trackR)) / (2 * sim.spec.travelMax);
@@ -199,21 +207,29 @@ export class SimAudio {
     this.set('f2', base * 0.5, glide);
     this.set('f3', base * 2.02, glide);
     this.set('rattleRate', base * 0.5, glide);
-    this.set('engine', on ? 0.2 + 0.13 * load : 0, on ? 0.12 : 0.4);
+    const diesel = this.recordings.mix('diesel', on ? 0.59 + 0.17 * load : 0, on ? 0.71 + s.rpm * 0.055 - load * 0.055 : 0.46);
+    this.set('engine', on ? (0.2 + 0.13 * load) * (diesel ? 0.12 : 1) : 0, on ? 0.12 : 0.2);
     this.set('engineCut', 220 + s.rpm * 22 + load * 380);
     this.set('rattle', on ? 0.35 + 0.3 * load : 0);
 
     const flow = on ? Math.min(1, work * sim.flowShare * 0.7) : 0;
-    this.set('hyd', flow * 0.11);
+    const pump = this.recordings.mix('hydraulics', on ? Math.min(1, flow + swing * 0.7) * 0.52 : 0, 0.74 + s.rpm * 0.03 + flow * 0.14);
+    this.set('hyd', flow * (pump ? 0.035 : 0.11));
     this.set('whine', flow * 0.012);
     this.set('whineFreq', 430 + s.rpm * 22 + load * 120);
     this.set('swing', on ? Math.min(1, swing) * 0.035 : 0);
     this.set('swingFreq', 150 + swing * 260);
-    this.set('track', Math.min(1, travel) * 0.5);
-    this.set('clank', Math.min(1, travel) * 0.07);
+    const rolling = on ? Math.min(1, travel) : 0;
+    const cutting = on ? Math.min(1, sim.cutRate / 0.35) : 0;
+    const falling = on ? Math.min(1, sim.dropRate / 0.6) : 0;
+    const tracks = this.recordings.mix('tracks', 0.49 * rolling, 0.52 + travel * 0.39);
+    const scoop = this.recordings.mix('scoop', 0.74 * cutting, 0.83 + cutting * 0.24);
+    const gravel = this.recordings.mix('gravel', 0.8 * falling, 0.76 + falling * 0.26);
+    this.set('track', rolling * (tracks ? 0.06 : 0.5));
+    this.set('clank', rolling * (tracks ? 0.009 : 0.07));
     this.set('clankFreq', 700 + travel * 700);
-    this.set('dig', Math.min(1, sim.cutRate / 0.35) * 0.3, 0.1);
-    this.set('pour', Math.min(1, sim.dropRate / 0.6) * 0.3, 0.08);
+    this.set('dig', cutting * (scoop ? 0.03 : 0.3), 0.1);
+    this.set('pour', falling * (gravel ? 0.03 : 0.3), 0.08);
     this.set('horn', s.horn ? 1 : 0, 0.01);
 
     // 후진 경고음: 0.5초 울리고 0.5초 쉰다

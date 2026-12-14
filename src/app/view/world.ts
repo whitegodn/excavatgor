@@ -6,7 +6,8 @@ import {
   DynamicTexture,
   Engine,
   FreeCamera,
-  type Mesh,
+  Mesh,
+  VertexData,
   HemisphericLight,
   Matrix,
   MeshBuilder,
@@ -20,11 +21,16 @@ import {
 import type { Marker } from '../../curriculum/task';
 import type { ExcavatorSim } from '../../equipment/excavator/excavatorSim';
 import { type Site, type Zone, zoneAt } from '../../sites/site';
-import { photoMaterial } from './assets';
+import { photoMaterial, planarUV } from './assets';
 import { Atmosphere, HORIZON, type Quality, QUALITY_NAMES } from './atmosphere';
 import { type CabControls, type CabPart, ExcavatorView } from './excavatorView';
 import { buildScenery } from './scenery';
 import { GROUND_LOOK, GROUND_SUN, GROUND_TINT, TerrainView } from './terrainView';
+
+import { LoadSurface, SOIL_LAYER } from './soilSurface';
+import { SoilGrid } from './soilGrid';
+import { SoilFlow } from './soilFlow';
+import { TRUCK_FLOOR } from './soilTimeline';
 
 export type CameraMode = 'cab' | 'ext';
 
@@ -33,14 +39,17 @@ export class World {
   readonly engine: Engine;
   readonly scene: Scene;
   cameraMode: CameraMode = 'ext';
+  private readonly sun: DirectionalLight;
+  private readonly outer: Mesh;
   private terrainView: TerrainView;
   private readonly dropMarker: Mesh;
   private readonly dropMat: StandardMaterial;
   private readonly excavatorView: ExcavatorView;
   private readonly cabCam: FreeCamera;
+  private lastHeading = 0;
   private readonly extCam: ArcRotateCamera;
   private readonly dust: ParticleSystem;
-  private readonly dustEmitter = new Vector3();
+  private readonly flow: SoilFlow;
   private markerMeshes: Mesh[] = [];
   private atmosphere!: Atmosphere;
   private smoke!: ParticleSystem;
@@ -48,7 +57,7 @@ export class World {
   private trackDust!: ParticleSystem;
   private readonly digEmitter = new Vector3();
   private readonly trackEmitter = new Vector3();
-  private truckSoil: Mesh | null = null;
+  private truckSoil: LoadSurface | null = null;
   /** 지금 현장의 처음 지면 높이 (배경을 땅에 맞춰 놓는 데 쓴다) */
   private groundAt: (x: number, z: number) => number = () => 0;
   private markerKey = '';
@@ -66,37 +75,56 @@ export class World {
     scene.clearColor = new Color4(sky.r, sky.g, sky.b, 1);
     scene.fogMode = Scene.FOGMODE_LINEAR;
     scene.fogColor = sky;
-    scene.fogStart = 120;
-    scene.fogEnd = 480;
+    scene.fogStart = 32;
+    scene.fogEnd = 245;
 
     const hemi = new HemisphericLight('hemi', new Vector3(0.2, 1, 0.1), scene);
     // 두 조명의 합이 1을 넘으면 색이 하얗게 날아가고 그림자가 안 보인다
-    hemi.intensity = 0.5;
-    hemi.groundColor = new Color3(0.45, 0.42, 0.38);
+    hemi.intensity = 0.59;
+    hemi.groundColor = new Color3(0.61, 0.57, 0.54);
+    // 밝은 운전석과 달리 흙바닥의 간접광은 낮춰 수직 물체의 그림자를 살린다.
+    hemi.excludeWithLayerMask = SOIL_LAYER;
+    const soilFill = new HemisphericLight('soilFill', hemi.direction.clone(), scene);
+    soilFill.intensity = 0.235;
+    soilFill.includeOnlyWithLayerMask = SOIL_LAYER;
+    soilFill.groundColor.copyFrom(hemi.groundColor);
     // 해를 조금 낮춰 그림자를 길게 하고 따뜻한 색을 준다
-    const sun = new DirectionalLight('sun', new Vector3(-0.55, -0.82, 0.4).normalize(), scene);
+    const sun = new DirectionalLight('sun', new Vector3(0.76, -0.88, 0.34).normalize(), scene);
     sun.diffuse = new Color3(1, 0.96, 0.88);
     sun.position = new Vector3(18, 40, -14);
-    sun.intensity = 0.6;
-    sun.autoCalcShadowZBounds = true;
+    sun.intensity = 1.38;
+    // 그림자 투영 범위에 장비뿐 아니라 아래쪽 지면과 주변 시설도 포함한다.
+    sun.autoCalcShadowZBounds = false;
+    sun.shadowMinZ = 0.1;
+    sun.shadowMaxZ = 105;
+    sun.shadowFrustumSize = 46;
+    this.sun = sun;
     const shadows = new ShadowGenerator(2048, sun);
     shadows.usePercentageCloserFiltering = true;
-    shadows.bias = 0.002;
-    shadows.normalBias = 0.02;
-    shadows.darkness = 0.25;
+    shadows.bias = 0.00035;
+    shadows.normalBias = 0.009;
+    shadows.darkness = 0.08;
 
     // 변형되는 지형과, 그 바깥의 넓은 바닥
-    this.terrainView = new TerrainView(scene, sim.terrain);
-    const outer = MeshBuilder.CreateGround('outer', { width: 600, height: 600 }, scene);
-    outer.position.y = -0.03;
+    this.terrainView = new TerrainView(scene, sim.terrain, sim.site);
+    const outer = (this.outer = new Mesh('outer', scene));
+    this.fitSurround(outer, sim.terrain.size);
     // 지형의 바탕색(꼭짓점 색)과 같은 색을 곱해 경계가 보이지 않게 한다
-    const outerMat = photoMaterial(scene, 'outerPhoto', 'brown_mud_02', 200, new Color3(0.8 * GROUND_TINT.r, 0.73 * GROUND_TINT.g, 0.56 * GROUND_TINT.b), GROUND_LOOK);
+    const outerMat = photoMaterial(
+      scene,
+      'outerPhoto',
+      'brown_mud_02',
+      200,
+      new Color3(0.8 * GROUND_TINT.r, 0.73 * GROUND_TINT.g, 0.56 * GROUND_TINT.b),
+      GROUND_LOOK,
+    );
     outerMat.directIntensity = GROUND_SUN;
+    outer.layerMask |= SOIL_LAYER;
+    outerMat.environmentIntensity = 0.16;
     outer.material = outerMat;
     outer.receiveShadows = true;
     outer.isPickable = false;
 
-    this.addScenery();
     this.groundAt = (x, z) => sim.terrain.heightAt(x, z);
     this.buildSite();
 
@@ -114,18 +142,20 @@ export class World {
     this.cabCam.inputs.addMouse();
 
     // 외부 시점: 마우스로 돌리고 휠로 확대한다
-    // 장비 오른쪽 뒤에서 본다. 정면의 굴착 구역과 왼쪽의 덤프 구역이 함께 보인다
-    this.extCam = new ArcRotateCamera('ext', -Math.PI / 2 + 0.62, 0.95, 23, new Vector3(0, 1.2, 2), scene);
+    // 현장마다 작업과 주행에 맞게 resetCamera에서 시점을 정한다.
+    this.extCam = new ArcRotateCamera('ext', -Math.PI / 2 - 1.07, 1.28, 15.5, new Vector3(0, 1.2, 2), scene);
     // 아래쪽 레버 표시에 가리지 않게 장면을 화면 위쪽으로 올린다
-    this.extCam.targetScreenOffset = new Vector2(0, 3.2);
+    this.extCam.targetScreenOffset = new Vector2(0, 0.25);
     this.extCam.inputs.removeByType('ArcRotateCameraKeyboardMoveInput');
-    this.extCam.lowerRadiusLimit = 6;
+    this.extCam.lowerRadiusLimit = 4.8;
     this.extCam.upperRadiusLimit = 45;
     this.extCam.upperBetaLimit = 1.5;
     this.extCam.wheelPrecision = 12;
     this.extCam.panningSensibility = 0;
     this.extCam.minZ = 0.2;
     this.extCam.maxZ = 600;
+    this.lastHeading = sim.heading;
+    this.resetCamera();
     scene.activeCamera = this.extCam;
     this.extCam.attachControl(canvas, true);
 
@@ -138,7 +168,11 @@ export class World {
     this.dropMarker.material = this.dropMat;
     this.dropMarker.isPickable = false;
 
-    this.dust = this.createDust();
+    this.flow = new SoilFlow(scene, shadows);
+    this.dust = this.puffs('impactDust', 160, [0.46, 0.34, 0.22, 0.21], [0.64, 0.51, 0.35, 0.13], 0.11, 0.4, 0.23, 0.64);
+    this.dust.emitter = this.flow.impact;
+    this.dust.minEmitBox = new Vector3(-0.18, 0, -0.18);
+    this.dust.maxEmitBox = new Vector3(0.18, 0.04, 0.18);
     // 배기가스(엔진 부하에 따라 짙어진다), 굴착할 때의 흙먼지, 주행할 때의 먼지
     this.smoke = this.puffs('smoke', 220, [0.2, 0.2, 0.2, 0.5], [0.45, 0.45, 0.45, 0.25], 0.18, 0.55, 1.2, 2.2);
     this.smoke.emitter = this.excavatorView.exhaust;
@@ -176,39 +210,6 @@ export class World {
       post.position.set(p.x, 0.55, p.z);
       post.material = mat;
       post.isPickable = false;
-    }
-  }
-
-  /** 선회·주행할 때 방향을 알 수 있게 주변에 기준이 되는 물체를 둔다. */
-  private addScenery(): void {
-    const scene = this.scene;
-    const mk = (name: string, r: number, g: number, b: number) => {
-      const m = new StandardMaterial(name, scene);
-      m.diffuseColor = new Color3(r, g, b);
-      m.specularColor = Color3.Black();
-      return m;
-    };
-    const blue = mk('contBlue', 0.16, 0.36, 0.6);
-    const red = mk('contRed', 0.62, 0.2, 0.16);
-    const grey = mk('office', 0.82, 0.82, 0.78);
-    const orange = mk('cone', 0.95, 0.4, 0.08);
-    const place = (w: number, h: number, d: number, x: number, z: number, rot: number, mat: StandardMaterial) => {
-      const b = MeshBuilder.CreateBox('prop', { width: w, height: h, depth: d }, scene);
-      b.position.set(x, h / 2, z);
-      b.rotation.y = rot;
-      b.material = mat;
-      b.isPickable = false;
-    };
-    place(2.4, 2.6, 6, 13, 22, 0.3, blue);
-    place(2.4, 2.6, 6, -20, 14, 1.2, red);
-    place(6, 2.8, 3, 22, -8, 0, grey);
-    place(2.4, 2.6, 6, -6, -24, 1.57, blue);
-    for (let k = 0; k < 10; k++) {
-      const a = (k / 10) * Math.PI * 2;
-      const cone = MeshBuilder.CreateCylinder('cone', { height: 0.7, diameterTop: 0.05, diameterBottom: 0.36 }, scene);
-      cone.position.set(Math.sin(a) * 14, 0.35, Math.cos(a) * 14);
-      cone.material = orange;
-      cone.isPickable = false;
     }
   }
 
@@ -265,37 +266,35 @@ export class World {
     return ps;
   }
 
-  private createDust(): ParticleSystem {
-    const tex = new DynamicTexture('dustTex', 32, this.scene, false);
-    const ctx = tex.getContext();
-    const grad = ctx.createRadialGradient(16, 16, 1, 16, 16, 15);
-    grad.addColorStop(0, 'rgba(255,255,255,1)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 32, 32);
-    tex.update();
-    tex.hasAlpha = true;
-    const ps = new ParticleSystem('dust', 900, this.scene);
-    ps.particleTexture = tex;
-    ps.emitter = this.dustEmitter;
-    ps.minEmitBox = new Vector3(-0.45, -0.05, -0.2);
-    ps.maxEmitBox = new Vector3(0.45, 0.05, 0.2);
-    ps.color1 = new Color4(0.42, 0.3, 0.19, 1);
-    ps.color2 = new Color4(0.5, 0.37, 0.24, 1);
-    ps.colorDead = new Color4(0.45, 0.33, 0.22, 0);
-    ps.minSize = 0.07;
-    ps.maxSize = 0.2;
-    ps.minLifeTime = 0.35;
-    ps.maxLifeTime = 0.8;
-    ps.gravity = new Vector3(0, -9.8, 0);
-    ps.direction1 = new Vector3(-0.3, -0.4, -0.3);
-    ps.direction2 = new Vector3(0.3, -1.2, 0.3);
-    ps.minEmitPower = 0.3;
-    ps.maxEmitPower = 1.2;
-    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
-    ps.emitRate = 0;
-    ps.start();
-    return ps;
+  /** 바깥 지면은 작업장 둘레에만 놓는다. 구덩이 아래로 넓은 바닥판이 비치지 않게 한다. */
+  private fitSurround(outer: Mesh, size: number) {
+    const data = new VertexData(),
+      positions: number[] = [],
+      indices: number[] = [];
+    for (const r of [size / 2, 300]) positions.push(-r, 0, -r, r, 0, -r, r, 0, r, -r, 0, r);
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      indices.push(i, i + 4, j + 4, i, j + 4, j);
+    }
+    data.positions = positions;
+    data.indices = indices;
+    data.normals = Array.from({ length: 24 }, (_, i) => (i % 3 === 1 ? 1 : 0));
+    data.applyToMesh(outer);
+    planarUV(outer, 600);
+  }
+
+  private resetCamera(): void {
+    const camera = this.extCam;
+    const driving = this.site.hideZones;
+    camera.alpha = driving ? -Math.PI / 2 - this.site.start.heading : this.site.truck ? -0.7 : -2.44;
+    camera.beta = driving ? 1.09 : this.site.truck ? 1.12 : 1.36;
+    camera.radius = driving ? 18 : this.site.truck ? 17.5 : 15.5;
+    camera.inertialAlphaOffset = camera.inertialBetaOffset = camera.inertialRadiusOffset = 0;
+    this.cabCam.rotation.set(0.33, 0.05, 0);
+  }
+
+  setPaint(hex: string): void {
+    this.excavatorView.setPaint(hex);
   }
 
   toggleCamera(): CameraMode {
@@ -316,9 +315,6 @@ export class World {
     this.truckSoil = null;
     const site = this.site;
     buildScenery(scene, site, this.groundAt);
-    // 연습장의 컨테이너와 고깔은 넓은 코스에서는 치운다
-    const yard = !site.shape && site.terrainSize <= 40;
-    for (const m of scene.meshes) if (m.name === 'prop' || m.name === 'cone') m.setEnabled(yard);
     if (!site.hideZones) {
       this.addZone(site.digZone, new Color3(1, 0.85, 0.1), 'dig');
       if (!site.truck) this.addZone(site.dumpZone, new Color3(0.2, 0.55, 1), 'dump');
@@ -330,19 +326,28 @@ export class World {
       const w = z.x1 - z.x0;
       const d = z.z1 - z.z0;
       const top = site.truck.bedTop;
-      const floor = 1.0;
+      const floor = TRUCK_FLOOR - 0.075;
       const mat = (name: string, r: number, g: number, b: number) => {
+        const existing = scene.getMaterialByName(name);
+        if (existing instanceof StandardMaterial) return existing;
         const m = new StandardMaterial(name, scene);
         m.diffuseColor = new Color3(r, g, b);
         m.specularColor = Color3.Black();
         return m;
       };
-      const body = mat('truckBody', 0.2, 0.42, 0.75);
+      const body = mat('truckBody', 0.21, 0.38, 0.53);
+      const glazing = mat('truckGlass', 0.12, 0.21, 0.27);
+      glazing.specularColor.set(0.7, 0.8, 0.86);
+      const alloy = mat('truckAlloy', 0.55, 0.56, 0.55);
+      const lamp = mat('truckLamp', 0.9, 0.85, 0.64);
+      const rear = mat('truckRear', 0.65, 0.14, 0.05);
       const dark = mat('truckDark', 0.13, 0.13, 0.14);
       const part = (name: string, bw: number, bh: number, bd: number, x: number, y: number, zz: number, m: StandardMaterial) => {
         const mesh = MeshBuilder.CreateBox(name, { width: bw, height: bh, depth: bd }, scene);
         mesh.position.set(x, y, zz);
         mesh.material = m;
+        mesh.receiveShadows = true;
+        (this.sun.getShadowGenerator() as ShadowGenerator).addShadowCaster(mesh);
         mesh.isPickable = false;
         return mesh;
       };
@@ -354,19 +359,49 @@ export class World {
       part('truckWallB', w, top - floor, 0.12, cx, (top + floor) / 2, z.z0, body);
       part('truckCab', w * 0.95, 1.9, 1.6, cx, 1.55, z.z0 - 1.0, body);
       part('truckChassis', w * 0.7, 0.35, d + 2.2, cx, 0.75, cz - 0.9, dark);
-      for (const wz of [z.z0 - 1.0, cz + d * 0.15, cz + d * 0.4]) {
+      const front = z.z0 - 1.81;
+      part('truckScreen', w * 0.86, 0.73, 0.045, cx, 2.03, front, glazing);
+      part('truckVisor', w * 0.94, 0.065, 0.27, cx, 2.44, front, dark);
+      part('truckGrille', 1.5, 0.62, 0.06, cx, 1.24, front, dark);
+      for (let j = 0; j < 5; j++) part('truckSlat', 1.44, 0.035, 0.032, cx, 1 + j * 0.115, front - 0.043, alloy);
+      part('truckBumper', w * 0.98, 0.2, 0.22, cx, 0.64, front, alloy);
+      for (const side of [-1, 1]) {
+        const x = cx + (side * w) / 2;
+        part('truckMirror', 0.12, 0.47, 0.18, x + side * 0.18, 2.08, front + 0.13, dark);
+        part('truckBracket', 0.33, 0.035, 0.055, x + side * 0.065, 2.27, front + 0.14, alloy);
+        part('truckHandle', 0.065, 0.058, 0.27, x - side * 0.048, 1.51, z.z0 - 0.54, dark);
+        part('truckDoor', 0.05, 0.73, 1.15, cx + side * w * 0.475, 2.02, z.z0 - 1.06, glazing);
+        part('truckLight', 0.35, 0.2, 0.12, cx + side * 1.1, 0.97, front, lamp);
+        part('truckTail', 0.34, 0.145, 0.07, cx + side * 1.12, 0.94, z.z1 + 0.06, rear);
+        part('truckRim', 0.18, 0.09, d + 0.14, x, top - 0.04, cz, alloy);
+        for (let j = 0; j <= 4; j++)
+          part('truckBrace', 0.08, top - floor, 0.096, x + side * 0.08, (top + floor) / 2, z.z0 + (d * j) / 4, body);
+      }
+      for (let j = 0; j <= 5; j++) part('truckRib', 0.09, top - floor, 0.08, z.x0 + (j * w) / 5, (top + floor) / 2, z.z1 + 0.08, body);
+      for (const wz of [z.z0 - 1.0, cz - 0.26, cz + 0.81]) {
         for (const wx of [z.x0 + 0.15, z.x1 - 0.15]) {
           const wheel = MeshBuilder.CreateCylinder('truckWheel', { height: 0.35, diameter: 1.0 }, scene);
           wheel.rotation.z = Math.PI / 2;
           wheel.position.set(wx, 0.5, wz);
           wheel.material = dark;
+          (this.sun.getShadowGenerator() as ShadowGenerator).addShadowCaster(wheel);
+          const hub = MeshBuilder.CreateCylinder('truckHub', { height: 0.38, diameter: 0.57 }, scene);
+          hub.rotation.z = Math.PI / 2;
+          hub.position.copyFrom(wheel.position);
+          hub.material = alloy;
+          const cap = MeshBuilder.CreateCylinder('truckAxle', { height: 0.406, diameter: 0.29 }, scene);
+          cap.rotation.z = Math.PI / 2;
+          cap.position.copyFrom(wheel.position);
+          cap.material = dark;
           wheel.isPickable = false;
         }
       }
-      // 실린 흙: 실을수록 높아진다
-      const soil = part('truckSoil', w - 0.3, 1, d - 0.3, cx, floor + 0.08, cz, mat('truckSoilMat', 0.6, 0.42, 0.26));
-      soil.setEnabled(false);
-      this.truckSoil = soil;
+      this.truckSoil = new LoadSurface(
+        scene,
+        new SoilGrid(60, 52, w - 0.12, d - 0.12, false),
+        this.sun.getShadowGenerator() as ShadowGenerator,
+      );
+      this.truckSoil.surface.mesh.position.set(z.x0 + 0.06, TRUCK_FLOOR, z.z0 + 0.06);
     }
   }
 
@@ -399,7 +434,11 @@ export class World {
    */
   syncMarkers(markers: readonly Marker[]): void {
     const key = markers
-      .map((m) => (m.kind === 'target' ? `t${m.x.toFixed(2)},${m.y.toFixed(2)},${m.z.toFixed(2)}` : `b${m.x1},${m.z1},${m.x2},${m.z2},${m.height},${m.top ?? ''}`))
+      .map((m) =>
+        m.kind === 'target'
+          ? `t${m.x.toFixed(2)},${m.y.toFixed(2)},${m.z.toFixed(2)}`
+          : `b${m.x1},${m.z1},${m.x2},${m.z2},${m.height},${m.top ?? ''}`,
+      )
       .join('|');
     if (key !== this.markerKey) {
       for (const mesh of this.markerMeshes) mesh.dispose();
@@ -449,7 +488,11 @@ export class World {
             // 줄과 제한선 사이가 버킷이 지나갈 자리다. 옅은 막으로 보여 준다
             const dx = m.x2 - m.x1;
             const dz = m.z2 - m.z1;
-            const pane = MeshBuilder.CreatePlane('gatePane', { width: Math.hypot(dx, dz), height: m.top - m.height, sideOrientation: 2 }, this.scene);
+            const pane = MeshBuilder.CreatePlane(
+              'gatePane',
+              { width: Math.hypot(dx, dz), height: m.top - m.height, sideOrientation: 2 },
+              this.scene,
+            );
             pane.position.set((m.x1 + m.x2) / 2, (m.top + m.height) / 2, (m.z1 + m.z2) / 2);
             pane.rotation.y = -Math.atan2(dz, dx);
             pane.material = this.markerMaterial('pane');
@@ -475,11 +518,17 @@ export class World {
 
   /** 새 훈련을 시작할 때: 지형을 새 시뮬레이션의 것으로 바꾼다 */
   setSim(sim: ExcavatorSim): void {
-    this.terrainView.mesh.dispose();
-    this.terrainView = new TerrainView(this.scene, sim.terrain);
+    this.lastHeading = sim.heading;
+    this.terrainView.dispose();
+    this.flow.reset();
+    this.dust.reset();
+    this.digDust.reset();
+    this.terrainView = new TerrainView(this.scene, sim.terrain, sim.site);
+    this.groundAt = (x, z) => sim.terrain.heightAt(x, z);
     if (sim.site !== this.site) {
       this.site = sim.site;
-      this.groundAt = (x, z) => sim.terrain.heightAt(x, z);
+      this.fitSurround(this.outer, sim.terrain.size);
+      this.resetCamera();
       this.buildSite();
     }
     this.sync(sim);
@@ -521,14 +570,24 @@ export class World {
     const w = this.engine.getRenderWidth();
     const h = this.engine.getRenderHeight();
     const scale = this.canvas.clientWidth / w;
-    const at = Vector3.Project(new Vector3(tipX, ground, tipZ), Matrix.IdentityReadOnly, this.scene.getTransformMatrix(), cam.viewport.toGlobal(w, h));
+    const at = Vector3.Project(
+      new Vector3(tipX, ground, tipZ),
+      Matrix.IdentityReadOnly,
+      this.scene.getTransformMatrix(),
+      cam.viewport.toGlobal(w, h),
+    );
     if (at.z < 0 || at.z > 1) return null;
     return { x: at.x * scale, y: at.y * scale, depth };
   }
 
+  stepSoil(sim: ExcavatorSim) {
+    this.flow.step(sim, this.terrainView.soil, this.truckSoil);
+  }
+
   /** 시뮬레이션 상태를 화면에 반영한다. */
   sync(sim: ExcavatorSim, controls?: CabControls): void {
-    this.terrainView.sync();
+    this.sun.position.set(sim.x - 38, sim.y + 44, sim.z - 17);
+    this.terrainView.sync(sim);
     this.excavatorView.sync(sim, controls);
     const p = sim.pose();
     const tipX = p.baseX + p.fwdX * p.tipR;
@@ -536,15 +595,10 @@ export class World {
     const zone = zoneAt(this.site, tipX, tipZ);
     const truck = this.site.truck;
     // 덤프트럭 위에서는 낙하 지점을 적재함 윗면에 표시한다
-    const markY = truck && zone === 'dump' ? truck.bedTop : sim.terrain.heightAt(tipX, tipZ);
+    const markY = truck && zone === 'dump' ? truck.bedTop : this.terrainView.soil.ground.heightAt(tipX, tipZ);
+    this.dropMarker.setEnabled(!this.site.hideZones && sim.dropRate === 0);
     this.dropMarker.position.set(tipX, markY + 0.06, tipZ);
-    if (this.truckSoil && truck) {
-      const fill = Math.min(1, sim.truckLoad / truck.capacity);
-      this.truckSoil.setEnabled(fill > 0.005);
-      const h = Math.max(0.02, fill * 1.4);
-      this.truckSoil.scaling.y = h;
-      this.truckSoil.position.y = 1.08 + h / 2;
-    }
+    this.truckSoil?.sync(this.terrainView.soil.truckVolume);
     // 흰색: 빈 버킷, 초록: 여기에 쏟으면 됨, 빨강: 여기에 쏟으면 흘림
     if (sim.load < 0.03) this.dropMat.emissiveColor.set(1, 1, 1);
     else if (zone === 'dump') this.dropMat.emissiveColor.set(0.25, 1, 0.45);
@@ -553,23 +607,23 @@ export class World {
     // 외부 카메라는 장비를 따라간다
     const fx = Math.sin(sim.heading + sim.swing);
     const fz = Math.cos(sim.heading + sim.swing);
+    if (this.site.hideZones) {
+      this.extCam.alpha -= sim.heading - this.lastHeading;
+    }
+    this.lastHeading = sim.heading;
     this.extCam.target.set(sim.x + fx * 2.5, sim.y + 1.2, sim.z + fz * 2.5);
     // 배기가스: 부하가 클수록 많이 나온다
     const sp = sim.spool;
-    const effort = Math.abs(sp.boom) + Math.abs(sp.arm) + Math.abs(sp.bucket) + Math.abs(sp.swing) + Math.abs(sp.travelL) + Math.abs(sp.travelR);
+    const effort =
+      Math.abs(sp.boom) + Math.abs(sp.arm) + Math.abs(sp.bucket) + Math.abs(sp.swing) + Math.abs(sp.travelL) + Math.abs(sp.travelR);
     this.smoke.emitRate = controls?.engineOn ? 5 + Math.min(1, effort * 0.4 + (1 - sim.digResist)) * 45 : 0;
     // 굴착 먼지: 버킷이 흙을 긁는 동안
     this.digEmitter.set(tipX, p.baseY + p.tipY + 0.2, tipZ);
-    this.digDust.emitRate = Math.min(120, sim.cutRate * 260);
+    this.digDust.emitRate = Math.min(55, sim.cutRate * 110);
     // 주행 먼지: 궤도가 돌 때
     this.trackEmitter.set(sim.x, sim.y + 0.1, sim.z);
     this.trackDust.emitRate = Math.min(60, (Math.abs(sim.trackL) + Math.abs(sim.trackR)) * 28);
-    if (sim.dropRate > 0) {
-      this.dustEmitter.set(sim.dropX, sim.dropY, sim.dropZ);
-      this.dust.emitRate = Math.min(700, 250 + sim.dropRate * 900);
-    } else {
-      this.dust.emitRate = 0;
-    }
+    this.dust.emitRate = this.flow.draw() * 94;
   }
 
   render(): void {

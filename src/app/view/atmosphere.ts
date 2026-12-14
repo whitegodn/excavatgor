@@ -108,8 +108,8 @@ export class Atmosphere {
     const ip = scene.imageProcessingConfiguration;
     ip.toneMappingEnabled = true;
     ip.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-    ip.exposure = 1.55;
-    ip.contrast = 1.15;
+    ip.exposure = 1.32;
+    ip.contrast = 1.06;
   }
 
   setQuality(q: Quality): void {

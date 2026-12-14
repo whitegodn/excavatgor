@@ -4,6 +4,7 @@ export type KeyAction =
   | 'rpmUp'
   | 'rpmDown'
   | 'camera'
+  | 'details'
   | 'help'
   | 'pattern'
   | 'demo'
@@ -31,6 +32,7 @@ const ACTIONS: Record<string, KeyAction> = {
   KeyV: 'camera',
   Tab: 'camera',
   KeyH: 'help',
+  KeyU: 'details',
   KeyP: 'pattern',
   KeyG: 'demo',
   KeyT: 'verify',
@@ -59,6 +61,11 @@ export class KeyboardInput {
   constructor(target: Window) {
     target.addEventListener('keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (target.document?.body.classList.contains('screen-open')) {
+        if (e.code !== 'Escape' && e.code !== 'Enter' && e.code !== 'NumpadEnter') return;
+        if (e.code !== 'Escape' && (e.target instanceof HTMLButtonElement || e.target instanceof HTMLElement && e.target.tagName === 'SUMMARY')) return;
+        e.preventDefault();
+      }
       if (PREVENT.has(e.code)) e.preventDefault();
       if (e.repeat) return;
       this.keys.add(e.code);

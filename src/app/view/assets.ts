@@ -20,10 +20,7 @@ import {
  */
 const BASE = 'assets/polyhaven/';
 
-/**
- * 하늘 사진을 돌려 사진 속 해를 장면의 해(그림자 방향)와 맞추는 각도.
- * 사진의 해는 높이 48°에 있고, 장면의 해도 비슷한 높이다.
- */
+/** 야외 전경의 파노라마 방향 */
 export const SKY_ROTATION = -1.29;
 
 /**
@@ -115,9 +112,10 @@ export function loadSky(scene: Scene, onReady: (sky: Mesh) => void): void {
       hdr.rotationY = SKY_ROTATION;
       scene.environmentTexture = hdr;
       // 하늘빛이 그늘을 너무 밝히면 그림자가 흐려진다
-      scene.environmentIntensity = 0.55;
+      scene.environmentIntensity = 0.46;
       const sky = scene.createDefaultSkybox(hdr, true, 500, 0, false);
       if (!sky) return;
+      sky.position.y = -10;
       sky.name = 'photoSky';
       sky.applyFog = false;
       sky.isPickable = false;
@@ -130,20 +128,30 @@ export function loadSky(scene: Scene, onReady: (sky: Mesh) => void): void {
   );
 }
 
-const containers = new Map<string, Promise<AssetContainer>>();
+const containers = new WeakMap<Scene, Map<string, Promise<AssetContainer>>>();
 
 function loadModel(scene: Scene, asset: string): Promise<AssetContainer> {
-  let p = containers.get(asset);
-  if (!p) {
-    p = LoadAssetContainerAsync(`${BASE}models/${asset}/${asset}.gltf`, scene).then((c) => {
-      // 원본은 장면에 넣되 보이지 않게 해 두고, 놓을 때마다 복제해서 쓴다
+  let cache = containers.get(scene);
+  if (!cache) {
+    cache = new Map();
+    containers.set(scene, cache);
+  }
+  const existing = cache.get(asset);
+  if (existing) return existing;
+  const url = asset.endsWith('.glb') ? 'assets/site/' + asset : BASE + 'models/' + asset + '/' + asset + '.gltf';
+  const pending = LoadAssetContainerAsync(url, scene)
+    .then((c) => {
       c.addAllToScene();
       c.meshes[0].setEnabled(false);
+      for (const idle of c.animationGroups) idle.stop();
       return c;
+    })
+    .catch((err) => {
+      cache.delete(asset);
+      throw err;
     });
-    containers.set(asset, p);
-  }
-  return p;
+  cache.set(asset, pending);
+  return pending;
 }
 
 export interface PropSpot {
@@ -168,13 +176,18 @@ export async function placeProps(
 ): Promise<void> {
   const c = await loadModel(scene, asset);
   if (!alive()) return;
+  // 시야에서 사라진 작업자의 뼈대 애니메이션은 다음 배치 때까지 멈춘다.
+  let remaining = spots.length;
+  for (const idle of c.animationGroups) idle.start(true);
   const root = c.meshes[0];
-  const sources = c.meshes.filter(
-    (m) => m !== root && m.getTotalVertices() > 0 && (!part || m.name === part || m.parent?.name === part),
-  );
+  const sources = c.meshes.filter((m) => m !== root && m.getTotalVertices() > 0 && (!part || m.name === part || m.parent?.name === part));
   const shadows = (scene.getLightByName('sun')?.getShadowGenerator() ?? null) as ShadowGenerator | null;
   for (const s of spots) {
     const holder = new TransformNode(`${prefix}prop_${asset}`, scene);
+    if (c.animationGroups.length)
+      holder.onDisposeObservable.addOnce(() => {
+        if (--remaining === 0) for (const idle of c.animationGroups) idle.stop();
+      });
     holder.position.set(s.x, s.y, s.z);
     holder.rotation.y = s.yaw;
     holder.scaling.setAll(s.scale);
@@ -184,10 +197,14 @@ export async function placeProps(
     flip.rotationQuaternion = root.rotationQuaternion ? root.rotationQuaternion.clone() : null;
     flip.scaling.copyFrom(root.scaling);
     for (const src of sources) {
-      const m = (src as Mesh).clone(`${prefix}${src.name}`, flip);
+      // 반복 배치하는 나무와 차량은 같은 지오메트리와 재질을 공유한다.
+      const name = prefix + asset + '_' + src.name;
+      const m = asset.endsWith('.glb') ? (src as Mesh).createInstance(name) : (src as Mesh).clone(name, flip);
+      m.parent = flip;
       m.position.setAll(0);
       m.isPickable = false;
-      m.receiveShadows = true;
+      src.receiveShadows = true;
+      if (!asset.endsWith('.glb')) m.receiveShadows = true;
       shadows?.addShadowCaster(m);
     }
   }

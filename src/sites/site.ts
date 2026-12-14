@@ -43,6 +43,7 @@ export function zoneAt(site: Site, x: number, z: number): ZoneKind {
 /** P0 평지 연습장. 굴착 구역은 정면, 덤프 구역은 왼쪽 90°에 있다. */
 export const TRAINING_YARD: Site = {
   name: '평지 연습장',
+  scenery: 'construction',
   terrainSize: 32,
   cell: 0.125,
   digZone: { x0: -1.75, x1: 1.75, z0: 3.4, z1: 9.2 },

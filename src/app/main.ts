@@ -19,6 +19,8 @@ import { GateWatch } from '../curriculum/objectives/gate';
 import { PassObjective } from '../curriculum/objectives/passObjective';
 import { DriveObjective } from '../curriculum/objectives/driveObjective';
 import { TruckObjective } from '../curriculum/objectives/truckObjective';
+import { careerStats, FIELDS, MOCKS, PAINTS, recommendedJob, type PlayMode } from '../curriculum/modes';
+import { EXAM_YARD } from '../sites/simSites';
 import { Progress } from '../curriculum/progress';
 import { nextRank, SIM_LEVEL_NAMES, simRank, simXp, STAGES, stageById, stageUnlocked, stars } from '../curriculum/simulatorMode';
 import type { Objective, TaskDef } from '../curriculum/task';
@@ -30,7 +32,7 @@ import { Coach } from './coach';
 import { Hud } from './hud';
 import { promptFor } from './prompt';
 import { type ResultExtra, type ScreenAction, Screens } from './screens';
-import { World } from './view/world';
+import type { World } from './view/world';
 
 function safeStorage(): Storage | null {
   try {
@@ -43,7 +45,7 @@ function safeStorage(): Storage | null {
 const storage = safeStorage();
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 let sim = new ExcavatorSim(TRAINING_YARD);
-const world = new World(canvas, sim, TRAINING_YARD);
+let world: World;
 const hud = new Hud(document.getElementById('hud')!);
 const screens = new Screens(document.getElementById('screen')!);
 const coach = new Coach();
@@ -56,10 +58,14 @@ audio.muted = storage?.getItem('excavator-mute') === '1';
 /** 알림이 새로 뜰 때 알림음을 내기 위해 직전 알림을 기억한다 */
 let lastNotice: unknown = null;
 const progress = new Progress(TASKS, storage);
-/** 시뮬레이터 모드의 기록은 시험 코스와 따로 저장한다 */
+// 기존 스테이지 저장 키를 유지해 게임 기록을 승계한다.
 const simProgress = new Progress(STAGES, storage, 'excavator-sim-v1');
-/** 메뉴에서 보고 있는 모드 */
-let tab: 'exam' | 'sim' = storage?.getItem('excavator-tab') === 'sim' ? 'sim' : 'exam';
+const mockProgress = new Progress(MOCKS, storage, 'excavator-mock-v1');
+let tab: PlayMode | 'home' = 'home';
+let field = FIELDS[0];
+let paint = PAINTS.find(p => p.name === storage?.getItem('excavator-paint') && p.level <= simRank(simXp(simProgress)).level) ?? PAINTS[0];
+let startCab = false;
+let guided = true;
 const isStage = (t: TaskDef) => STAGES.includes(t);
 
 /** 지금까지 장비에 들어간 모든 명령. 이것만 있으면 훈련 전체를 다시 재생할 수 있다. */
@@ -77,7 +83,7 @@ let coachOn = true;
  * menu: 과정 메뉴 / brief: 과제 설명 / quiz: 퀴즈 / play: 조작 중 / paused: 일시 정지 / result: 결과.
  * 장비는 play일 때만 움직인다.
  */
-type Mode = 'menu' | 'brief' | 'quiz' | 'play' | 'paused' | 'result';
+type Mode = 'loading' | 'menu' | 'brief' | 'quiz' | 'play' | 'paused' | 'result';
 let mode: Mode = 'menu';
 /** 지금 하는 과제. 자유 연습이면 null */
 let task: TaskDef | null = null;
@@ -96,8 +102,17 @@ const gamepad = new GamepadInput();
 function openMenu(): void {
   mode = 'menu';
   demo = null;
+  const rank = simRank(simXp(simProgress));
+  if (tab === 'home') {
+    screens.home(TASKS.filter(t => progress.get(t.id)?.passed).length, TASKS.length, rank.name, simProgress);
+    return;
+  }
+  if (tab === 'sandbox') {
+    screens.sandbox(pattern, startCab, guided);
+    return;
+  }
   if (tab === 'exam') {
-    screens.menu(LEVELS, TASKS, progress, pattern);
+    screens.menu(LEVELS, TASKS, progress, pattern, mockProgress);
     return;
   }
   const xp = simXp(simProgress);
@@ -107,7 +122,8 @@ function openMenu(): void {
       levelNames: SIM_LEVEL_NAMES,
       progress: simProgress,
       xp,
-      rank: simRank(xp),
+      rank,
+      paint,
       next: nextRank(xp),
       unlocked: (st) => stageUnlocked(st, simProgress),
       stars,
@@ -119,11 +135,12 @@ function openMenu(): void {
 function openBrief(t: TaskDef): void {
   mode = 'brief';
   chosen = t;
-  screens.brief(t, (isStage(t) ? simProgress : progress).get(t.id));
+  screens.brief(t, (isStage(t) ? simProgress : MOCKS.includes(t) ? mockProgress : progress).get(t.id));
 }
 
 /** 과제(또는 자유 연습)를 처음 상태에서 시작한다 */
-function begin(t: TaskDef | null): void {
+async function begin(t: TaskDef | null): Promise<void> {
+  if (mode === 'loading') return;
   task = t;
   demo = null;
   finishIn = -1;
@@ -133,7 +150,32 @@ function begin(t: TaskDef | null): void {
     screens.startQuiz(t);
     return;
   }
-  sim = new ExcavatorSim(t?.site ?? TRAINING_YARD, undefined, t?.start);
+  sim = new ExcavatorSim(t?.site ?? field.site, undefined, t?.start);
+  // 메뉴와 퀴즈에서는 3D 엔진과 현장 에셋이 필요하지 않다.
+  if (!world) {
+    mode = 'loading';
+    screens.loading();
+    try {
+      const { World } = await import('./view/world');
+      const initial = new World(canvas, sim, sim.site);
+      const quality = storage?.getItem('excavator-quality');
+      if (quality === 'low' || quality === 'medium' || quality === 'high') initial.setQuality(quality);
+      world = initial;
+      world.engine.runRenderLoop(frame);
+    } catch (err) {
+      console.error(err);
+      mode = 'menu';
+      screens.loadFailed();
+      return;
+    }
+  } else {
+    world.setSim(sim);
+  }
+  coachOn = t ? true : guided;
+  hud.prepare(!t || isStage(t));
+  Object.assign(ramp.axes, zeroAxes());
+  levers = zeroAxes();
+  keyboard.keys.clear();
   objective = t?.create?.(sim) ?? null;
   // 매번 시동이 꺼지고 안전레버가 잠긴 상태에서 시작한다
   Object.assign(switches, { engineOn: false, locked: true, rpm: 8, belt: false, horn: false, fast: false });
@@ -144,8 +186,11 @@ function begin(t: TaskDef | null): void {
   coach.muted = t?.coach === 'none';
   // 통과 구역이 있는 과제에서는 닿기 전에 미리 알려 준다 (시험 방식에서는 기록만 남는다)
   coach.gate = objective instanceof CycleObjective ? objective.watch : null;
-  practiceGate = null;
-  world.setSim(sim);
+  practiceGate = !t && field.site === EXAM_YARD ? new GateWatch(PROVISIONAL_HURDLE) : null;
+  world.setPaint(t && isStage(t) ? paint.color : PAINTS[0].color);
+  if ((!t && startCab) !== (world.cameraMode === 'cab')) world.toggleCamera();
+  last = performance.now();
+  acc = 0;
   mode = 'play';
   screens.hide();
 }
@@ -153,19 +198,26 @@ function begin(t: TaskDef | null): void {
 function showResult(score: Score, extra?: ResultExtra): void {
   const t = task!;
   mode = 'result';
+  if (MOCKS.includes(t)) {
+    mockProgress.record(t.id, score);
+    screens.result(t, score, mockProgress.get(t.id)!, MOCKS[MOCKS.indexOf(t) + 1] ?? null, null, extra);
+    return;
+  }
   if (isStage(t)) {
-    // 시뮬레이터 모드: 경험치가 오르고, 레벨이 오르면 새 스테이지가 열린다
+    // 게임 모드: 경험치가 오르고, 레벨이 오르면 새 스테이지가 열린다
     const before = simXp(simProgress);
-    simProgress.record(t.id, score);
+    const first = simProgress.record(t.id, score);
     const after = simXp(simProgress);
     const up = simRank(after).level > simRank(before).level;
     const gained = after - before;
-    const news = up
-      ? `레벨 업! 레벨 ${simRank(after).level} "${simRank(after).name}"이 되었습니다. 새 스테이지가 열렸습니다 (경험치 +${gained})`
-      : gained > 0
-        ? `경험치 +${gained} (지금 ${after})`
-        : null;
-    const next = STAGES.find((st) => stageUnlocked(st, simProgress) && !simProgress.get(st.id)?.passed && st !== t) ?? null;
+    const rank = simRank(after);
+    const reward = up
+      ? `경험치 +${gained} · ${rank.name} 승급! ${PAINTS[rank.level - 1].name} 도장 해금`
+      : `경험치 +${gained} · 누적 ${after} XP`;
+    const stats = careerStats(simProgress);
+    const ending = first && stats.cleared === STAGES.length ? '모든 현장의 의뢰를 마쳤습니다! ' : '';
+    const news = ending + reward + (score.pass ? ` · 이번 의뢰 ★ ${stars(score.total)}/3` : '');
+    const next = recommendedJob(simProgress, t);
     screens.result(t, score, simProgress.get(t.id)!, next, news, extra);
     return;
   }
@@ -189,6 +241,8 @@ function finishTask(): void {
 screens.onAction = (a: ScreenAction) => {
   switch (a.act) {
     case 'task': {
+      const mock = MOCKS.find(m => m.id === a.id);
+      if (mock) { openBrief(mock); break; }
       const st = stageById(a.id);
       const t = taskById(a.id);
       if (st && stageUnlocked(st, simProgress)) openBrief(st);
@@ -197,10 +251,25 @@ screens.onAction = (a: ScreenAction) => {
     }
     case 'tab':
       tab = a.tab;
-      storage?.setItem('excavator-tab', tab);
+      openMenu();
+      break;
+    case 'paint':
+      if (a.paint.level <= simRank(simXp(simProgress)).level) {
+        paint = a.paint;
+        storage?.setItem('excavator-paint', paint.name);
+        openMenu();
+      }
+      break;
+    case 'camera':
+      startCab = !startCab;
+      openMenu();
+      break;
+    case 'guide':
+      guided = !guided;
       openMenu();
       break;
     case 'free':
+      field = FIELDS[a.index] ?? FIELDS[0];
       begin(null);
       break;
     case 'begin':
@@ -213,10 +282,9 @@ screens.onAction = (a: ScreenAction) => {
       begin(task);
       break;
     case 'next': {
-      if (task && isStage(task)) {
-        const cur = task;
-        const st = STAGES.find((x) => stageUnlocked(x, simProgress) && !simProgress.get(x.id)?.passed && x !== cur);
-        if (st) openBrief(st);
+      if (task && (isStage(task) || MOCKS.includes(task))) {
+        const next = isStage(task) ? recommendedJob(simProgress, task) : MOCKS[MOCKS.indexOf(task) + 1];
+        if (next) openBrief(next);
         else openMenu();
         break;
       }
@@ -235,8 +303,15 @@ screens.onAction = (a: ScreenAction) => {
       openMenu();
       break;
     case 'reset':
-      if (window.confirm(tab === 'exam' ? '시험 코스의 기록과 등급을 지울까요?' : '시뮬레이터 모드의 기록과 레벨을 지울까요?')) {
-        (tab === 'exam' ? progress : simProgress).reset();
+      if (window.confirm(tab === 'exam' ? '교육 및 모의평가 기록을 모두 지울까요?' : '게임 기록과 도장 해금을 초기화할까요?')) {
+        if (tab === 'exam') {
+          progress.reset();
+          mockProgress.reset();
+        } else if (tab === 'game') {
+          simProgress.reset();
+          paint = PAINTS[0];
+          storage?.removeItem('excavator-paint');
+        }
         openMenu();
       }
       break;
@@ -262,7 +337,7 @@ keyboard.onAction = (action: KeyAction) => {
       if (!demo) switches.belt = !switches.belt;
       break;
     case 'gate':
-      if (task || demo) coach.say(sim, 'noGate', '통과 구역 켜고 끄기는 자유 연습에서만 됩니다. 과제로는 시험 코스의 L3-3, L3-4에 있습니다', 'warn', 4);
+      if (task || demo || (sim.site !== TRAINING_YARD && sim.site !== EXAM_YARD)) coach.say(sim, 'noGate', '통과 구역은 시뮬레이션 모드의 평지 연습장과 시험장에서 사용할 수 있습니다', 'warn', 4);
       else {
         practiceGate = practiceGate ? null : new GateWatch(PROVISIONAL_HURDLE);
         coach.say(
@@ -314,6 +389,9 @@ keyboard.onAction = (action: KeyAction) => {
     case 'camera':
       world.toggleCamera();
       break;
+    case 'details':
+      hud.toggleDetails();
+      break;
     case 'help':
       hud.toggleHelp();
       break;
@@ -332,7 +410,7 @@ keyboard.onAction = (action: KeyAction) => {
       break;
     case 'demo':
       // 시범은 자유 연습에서만 본다
-      if (task) coach.say(sim, 'noDemo', '시범 보기는 자유 연습에서만 됩니다', 'warn', 3);
+      if (task || sim.site !== TRAINING_YARD) coach.say(sim, 'noDemo', '시범은 시뮬레이션 모드의 평지 연습장에서 볼 수 있습니다', 'warn', 3);
       else if (demo) endDemo();
       else startDemo();
       break;
@@ -344,7 +422,7 @@ keyboard.onAction = (action: KeyAction) => {
       break;
     case 'pause':
       mode = 'paused';
-      screens.pause(task ? `${task.id} ${task.title}` : '자유 연습');
+      screens.pause(task ? `${task.id} ${task.title}` : '자유 작업 · ' + sim.site.name);
       break;
     case 'confirm':
     case 'horn':
@@ -373,7 +451,7 @@ function endDemo(): void {
 
 /** 기록된 입력을 새 장비에 처음부터 다시 넣어, 지금 상태와 같은 결과가 나오는지 확인한다. */
 function verifyReplay(): string {
-  const fresh = new ExcavatorSim(task?.site ?? TRAINING_YARD, undefined, task?.start);
+  const fresh = new ExcavatorSim(task?.site ?? field.site, undefined, task?.start);
   for (const cmd of log) fresh.step(cmd);
   const same = fresh.hash() === sim.hash();
   return `${same ? '일치' : '불일치'} (${(log.length * DT).toFixed(0)}초 분량)`;
@@ -399,13 +477,14 @@ function tick(): void {
   }
   log.push(cmd);
   sim.step(cmd);
+  world.stepSoil(sim);
 
   if (demo) {
     if (demo.done) endDemo();
     return;
   }
   // 굴착 코치는 자유 연습과 굴착·상차 과제에서만 쓴다. 공중 조작·절차·주행 과제에는 맞지 않는 조언이다
-  if (!task || objective instanceof CycleObjective || objective instanceof TruckObjective) coach.update(sim, cmd, pattern);
+  if ((!task && !sim.site.hideZones && coachOn) || objective instanceof CycleObjective || objective instanceof TruckObjective) coach.update(sim, cmd, pattern);
   else coach.expire(sim);
   if (!task && practiceGate) {
     const event = practiceGate.update(sim);
@@ -440,6 +519,11 @@ let acc = 0;
 let fps = 60;
 
 function frame(): void {
+  if (mode !== 'play') {
+    last = performance.now();
+    audio.update({ sim, active: false, cab: false, engineOn: false, rpm: switches.rpm, horn: false });
+    return;
+  }
   const now = performance.now();
   const elapsed = Math.min(0.25, (now - last) / 1000);
   last = now;
@@ -458,7 +542,7 @@ function frame(): void {
 function draw(): void {
   const running = mode === 'play' && switches.engineOn;
   world.sync(sim, { levers, locked: demo ? false : switches.locked, rpm: demo ? 10 : switches.rpm, engineOn: running });
-  audio.update({ sim, engineOn: running, rpm: demo ? 10 : switches.rpm, horn: mode === 'play' && switches.horn });
+  audio.update({ sim, active: mode === 'play', cab: world.cameraMode === 'cab', engineOn: running, rpm: demo ? 10 : switches.rpm, horn: mode === 'play' && switches.horn });
   if (coach.notice !== lastNotice) {
     lastNotice = coach.notice;
     if (coach.notice && mode === 'play') audio.blip(coach.notice.kind);
@@ -479,7 +563,7 @@ function draw(): void {
     prompt: promptText(),
     notice: coach.notice,
     siteName: sim.site.name,
-    showDig: !(objective instanceof DriveObjective),
+    showDig: !sim.site.hideZones && !(objective instanceof DriveObjective),
     tags: world.cabTags(),
     depthTag: demo ? null : world.depthTag(sim),
     task:
@@ -506,10 +590,7 @@ function draw(): void {
   world.render();
 }
 
-const savedQuality = storage?.getItem('excavator-quality');
-if (savedQuality === 'low' || savedQuality === 'medium' || savedQuality === 'high') world.setQuality(savedQuality);
 openMenu();
-world.engine.runRenderLoop(frame);
 
 // 개발·자동 점검용 손잡이
 Object.assign(window, {
@@ -520,26 +601,34 @@ Object.assign(window, {
     get objective() {
       return objective;
     },
-    world,
+    get world() { return world; },
     switches,
     progress,
     simProgress,
     /** 화면 갱신과 무관하게 n틱을 진행하고 한 번 그린다 */
     advance(n: number) {
       for (let i = 0; i < n; i++) tick();
-      draw();
+      if (world) draw();
     },
     /** 과제를 바로 시작한다. id가 없으면 자유 연습 */
     start(id?: string) {
-      begin(id ? (taskById(id) ?? stageById(id) ?? null) : null);
+      const t = id ? taskById(id) ?? stageById(id) ?? MOCKS.find(m => m.id === id) : null;
+      tab = t ? isStage(t) ? 'game' : 'exam' : 'sandbox';
+      field = FIELDS[0];
+      return begin(t ?? null);
     },
-    startDemo: () => {
-      if (!demo) startDemo();
+    startDemo: async () => {
+      if (!demo) {
+        field = FIELDS[0];
+        tab = 'sandbox';
+        if (!world) await begin(null);
+        if (world) startDemo();
+      }
     },
     verify: verifyReplay,
     state() {
       return {
-        mode,
+        mode, tab,
         task: task?.id ?? null,
         time: sim.time,
         load: sim.load,

@@ -9,7 +9,7 @@ import type { Progress } from './progress';
 import type { Metrics, TaskDef } from './task';
 
 /**
- * ② 시뮬레이터 모드: 게임처럼 스테이지를 깨며 레벨을 올린다.
+ * ② 게임 모드: 게임처럼 스테이지를 깨며 레벨을 올린다.
  * 스테이지의 level은 "이 레벨이 되어야 열린다"는 뜻이다.
  * 경험치는 스테이지별 최고 점수의 합이고, 경험치가 쌓이면 레벨이 오른다.
  */
@@ -29,9 +29,9 @@ export const SIM_RANKS: SimRank[] = [
 ];
 
 export const SIM_LEVEL_NAMES: Record<number, string> = {
-  1: '작업장 적응',
-  2: '현장 이동과 운반',
-  3: '도로와 본 작업',
+  1: '첫 출근',
+  2: '산길 복구 작전',
+  3: '도심 공사팀의 호출',
 };
 
 /** 주행 스테이지 채점: 완주 50, 시간 30, 주행 품질 20 */

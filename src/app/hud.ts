@@ -228,7 +228,7 @@ const TEMPLATE = `
   </div>
   <div class="keys">
     <span><kbd>B</kbd> 안전벨트</span><span><kbd>R</kbd> 시동</span><span><kbd>Shift</kbd> 미세 조작</span>
-    <span><kbd>Q</kbd> 주행 고속·저속</span><span><kbd>V</kbd> 운전석·외부 시점</span><span><kbd>G</kbd> 시범 보기</span><span><kbd>C</kbd> 안내 켜고 끄기</span><span><kbd>X</kbd> 레버 표시 접기</span><span><kbd>H</kbd> 도움말</span><span><kbd>Backspace</kbd> 다시 시작</span><span><kbd>Esc</kbd> 일시 정지·메뉴</span>
+    <span><kbd>U</kbd> 상세 계기</span><span><kbd>Q</kbd> 주행 고속·저속</span><span><kbd>V</kbd> 운전석·외부 시점</span><span><kbd>G</kbd> 평지 연습장 시범</span><span><kbd>C</kbd> 안내 켜고 끄기</span><span><kbd>X</kbd> 레버 표시 접기</span><span><kbd>H</kbd> 도움말</span><span><kbd>Backspace</kbd> 다시 시작</span><span><kbd>Esc</kbd> 일시 정지·메뉴</span>
   </div>
 </div>
 <div id="tags">
@@ -267,12 +267,13 @@ const TEMPLATE = `
       <div class="k"><span>엔진 다이얼</span><span><kbd>+</kbd> / <kbd>−</kbd></span></div>
       <div class="k"><span>시점 전환 (운전석·외부)</span><span><kbd>V</kbd></span></div>
       <div class="k"><span>레버 방식 바꾸기</span><span><kbd>P</kbd></span></div>
-      <div class="k"><span>시범 보기</span><span><kbd>G</kbd></span></div>
+      <div class="k"><span>평지 연습장 시범</span><span><kbd>G</kbd></span></div>
       <div class="k"><span>단계 안내 켜고 끄기</span><span><kbd>C</kbd></span></div>
+      <div class="k"><span>상세 계기 표시 전환</span><span><kbd>U</kbd></span></div>
       <div class="k"><span>아래 레버 표시 접기</span><span><kbd>X</kbd></span></div>
       <div class="k"><span>처음부터 다시</span><span><kbd>Backspace</kbd></span></div>
       <div class="k"><span>일시 정지 · 메뉴</span><span><kbd>Esc</kbd></span></div>
-      <div class="k"><span>통과 구역(줄과 제한선) 켜고 끄기 · 자유 연습</span><span><kbd>O</kbd></span></div>
+      <div class="k"><span>통과 구역(줄과 제한선) 켜고 끄기 · 평지 연습장과 시험장</span><span><kbd>O</kbd></span></div>
       <div class="k"><span>소리 켜고 끄기</span><span><kbd>N</kbd></span></div>
       <div class="k"><span>그래픽 품질 (낮음·보통·높음)</span><span><kbd>Z</kbd></span></div>
       <div class="k"><span>개발자용 측정 표시</span><span><kbd>M</kbd></span></div>
@@ -310,6 +311,15 @@ export class Hud {
     this.root = root;
     root.innerHTML = TEMPLATE;
     root.querySelectorAll<HTMLElement>('[id]').forEach((e) => (this.el[e.id] = e));
+  }
+
+  prepare(compact: boolean): void {
+    this.el.help.classList.add('hidden');
+    this.root.classList.toggle('compact', compact);
+  }
+
+  toggleDetails(): void {
+    this.root.classList.toggle('compact');
   }
 
   toggleHelp(): void {
@@ -572,6 +582,7 @@ export class Hud {
     this.updatePose(sim, s.focus, s.hurdle);
 
     el.siteName.textContent = s.siteName;
+    el.metrics.classList.toggle('hidden', !s.showDig && !s.task && el.dev.classList.contains('hidden'));
     el.digMetrics.classList.toggle('hidden', !s.showDig);
     el.taskBox.classList.toggle('hidden', !s.task);
     if (s.task) {
